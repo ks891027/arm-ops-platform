@@ -1,0 +1,53 @@
+server:
+  port: ${PORT:8081}
+
+spring:
+  application:
+    name: arm-ops
+  datasource:
+    url: ${DB_URL:jdbc:mariadb://localhost:3307/armops}
+    username: ${DB_USERNAME:armops}
+    password: ${DB_PASSWORD:armops}
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate   # Flyway owns the schema; Hibernate only checks it
+    properties:
+      hibernate:
+        default_batch_fetch_size: 50
+        jdbc:
+          time_zone: UTC
+  servlet:
+    multipart:
+      max-file-size: 200MB
+      max-request-size: 200MB
+
+app:
+  jwt:
+    # Dev default only. Real deployments must set JWT_SECRET (>= 32 characters).
+    secret: ${JWT_SECRET:dev-only-jwt-secret-change-me-0123456789}
+    access-token-ttl: 8h
+  admin:
+    email: ${ADMIN_EMAIL:admin@armops.local}
+    password: ${ADMIN_PASSWORD:admin123}
+  telemetry:
+    poll-interval: 500ms        # how often every robot's /api/state is read
+  mission:
+    poll-interval: 200ms        # how often a running step checks the arm status
+    step-timeout: 120s          # one move longer than this is cancelled and failed
+    start-grace: 3s             # how long a stale "failed:" status is tolerated after execute
+    joint-tolerance: 0.01       # rad; "arrived" = every joint within this of the target
+  storage:
+    endpoint: ${S3_ENDPOINT:http://localhost:9000}
+    access-key: ${S3_ACCESS_KEY:minioadmin}
+    secret-key: ${S3_SECRET_KEY:minioadmin}
+    bucket: ${S3_BUCKET:arm-ops}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  metrics:
+    tags:
+      application: arm-ops
