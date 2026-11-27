@@ -1,0 +1,9 @@
+global:
+  scrape_interval: 15s
+
+scrape_configs:
+  - job_name: arm-ops-backend
+    metrics_path: /actuator/prometheus
+    static_configs:
+      # inside docker compose; when the backend runs on the host use host.docker.internal:8081
+      - targets: ["backend:8081"]

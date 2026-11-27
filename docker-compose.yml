@@ -1,0 +1,76 @@
+# Whole stack:            docker compose up --build        -> http://localhost:8080
+# Only the dependencies:  docker compose up -d mariadb minio mock-robot-1 mock-robot-2
+#                         (then run backend with ./mvnw spring-boot:run and frontend with npm run dev)
+services:
+  mariadb:
+    image: mariadb:11.4
+    environment:
+      MARIADB_DATABASE: armops
+      MARIADB_USER: armops
+      MARIADB_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}
+      MARIADB_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:?set DB_ROOT_PASSWORD in .env}
+    ports: ["3307:3306"]
+    volumes: [mariadb-data:/var/lib/mysql]
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 5s
+      retries: 20
+
+  # MinIO stopped publishing community images in 2025; bitnamilegacy/minio is the
+  # last frozen build. Any S3-compatible server (RustFS, SeaweedFS, AWS S3) works
+  # with the backend by changing S3_ENDPOINT.
+  minio:
+    image: bitnamilegacy/minio:2025.7.23
+    environment:
+      MINIO_ROOT_USER: ${S3_ACCESS_KEY:-armops}
+      MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY:?set S3_SECRET_KEY in .env}
+    ports: ["9000:9000", "9001:9001"]   # 9001 = MinIO web console
+    volumes: [minio-data:/bitnami/minio/data]
+
+  # Two fake arms that speak the web_console HTTP API
+  mock-robot-1:
+    build: ./mock-robot
+    environment: { MOCK_NAME: mock-arm-1 }
+    ports: ["8091:8090"]
+  mock-robot-2:
+    build: ./mock-robot
+    environment: { MOCK_NAME: mock-arm-2, MOCK_FAIL_RATE: "0.3" }   # fails 30% of moves, to see FAILED runs
+    ports: ["8092:8090"]
+
+  backend:
+    build: ./backend
+    depends_on:
+      mariadb: { condition: service_healthy }
+      minio: { condition: service_started }
+    environment:
+      DB_URL: jdbc:mariadb://mariadb:3306/armops
+      DB_USERNAME: armops
+      DB_PASSWORD: ${DB_PASSWORD}
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@armops.local}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?set ADMIN_PASSWORD in .env}
+      S3_ENDPOINT: http://minio:9000
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-armops}
+      S3_SECRET_KEY: ${S3_SECRET_KEY}
+    ports: ["8081:8081"]
+
+  frontend:
+    build: ./frontend
+    depends_on: [backend]
+    ports: ["8080:80"]
+
+  prometheus:
+    image: prom/prometheus:v3.4.1
+    volumes: [./deploy/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro]
+    ports: ["9090:9090"]
+
+  grafana:
+    image: grafana/grafana:12.0.2
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-admin}
+    volumes: [./deploy/grafana/provisioning:/etc/grafana/provisioning:ro]
+    ports: ["3000:3000"]
+
+volumes:
+  mariadb-data:
+  minio-data:
