@@ -1,9 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import * as Blockly from "blockly/core";
-import { api, ApiError, can, time, tokenStore, type Mission, type Pose, type Robot, type RobotModel, type Run, type RunLog, type User } from "../api";
+import { api, ApiError, can, simulating, time, tokenStore, type Comparison, type ComparisonEntry, type Mission, type Pose,
+  type Robot, type RobotModel, type Run, type RunLog, type Scene, type User } from "../api";
 import { compile, setPoseOptions, starterWorkspace, toolbox } from "../blocks";
 import { useRunLogs } from "../live";
 import RobotViewer from "../components/RobotViewer";
+import RunPanel from "../components/RunPanel";
 
 interface Props {
   user: User;
@@ -14,9 +16,10 @@ interface Props {
 }
 
 /**
- * Block editor (Blockly, Scratch look) + run panel. While a run is active the
- * executing block is highlighted, the simulated arm moves in 3D with its TCP
- * trail, and "log" blocks print to the console.
+ * Block editor (Blockly, Scratch look) + run panel. Runs go to one or more
+ * arms in a scene (one after the other). While an arm runs, the executing
+ * block is highlighted, the arm moves in 3D with its TCP trail, and "log"
+ * blocks print to the console; at the end, failures are pinned on the blocks.
  */
 export default function ProgramEditor({ user, robots, missionId, runUpdate, onClose }: Props) {
   const area = useRef<HTMLDivElement>(null);
@@ -27,7 +30,6 @@ export default function ProgramEditor({ user, robots, missionId, runUpdate, onCl
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [ready, setReady] = useState(false);
-  const [robotId, setRobotId] = useState<number | null>(null);
   const [run, setRun] = useState<Run | null>(null);
   const [logs, setLogs] = useState<RunLog[]>([]);
   const [trail, setTrail] = useState<number[][]>([]);
@@ -83,17 +85,41 @@ export default function ProgramEditor({ user, robots, missionId, runUpdate, onCl
     return () => observer.disconnect();
   }, []);
 
-  // --- robot to run on: prefer simulated ones
-  const runnable = useMemo(() => robots.filter((r) => r.enabled), [robots]);
-  useEffect(() => {
-    if (robotId == null && runnable.length) setRobotId((runnable.find((r) => r.modelId) ?? runnable[0]).id);
-  }, [runnable, robotId]);
-  const robot = robots.find((r) => r.id === robotId) ?? null;
+  // --- what the 3D view shows: the arm that is running, else the first chosen arm
+  const [selection, setSelection] = useState<{ modelIds: number[]; sceneId: number | null }>({ modelIds: [], sceneId: null });
+  const [currentModelId, setCurrentModelId] = useState<number | null>(null);
+  const [scenes, setScenes] = useState<Scene[]>([]);
+  useEffect(() => { api<Scene[]>("/api/scenes").then(setScenes).catch(() => {}); }, []);
+  const shownModelId = currentModelId ?? selection.modelIds[0] ?? null;
+  const robot = robots.find((r) => r.modelId === shownModelId) ?? null;
+  const scene = scenes.find((s) => s.id === (simulating(robot) ? robot!.sceneId : selection.sceneId)) ?? null;
 
   useEffect(() => {
     setModel(null);
-    if (robot?.modelId) api<RobotModel>(`/api/robot-models/${robot.modelId}`).then(setModel).catch(() => {});
-  }, [robot?.modelId]);
+    if (shownModelId != null) api<RobotModel>(`/api/robot-models/${shownModelId}`).then(setModel).catch(() => {});
+  }, [shownModelId]);
+
+  /** Comparison progress: follow the arm that is running, collect failures on the blocks at the end. */
+  async function onProgress(comparison: Comparison, current: ComparisonEntry | null) {
+    const ws = workspace.current;
+    if (current) {
+      setCurrentModelId(current.modelId);
+      if (current.runId != null && current.runId !== run?.id) {
+        setLogs([]);
+        setTrail([]);
+        clearWarnings(ws);
+        setRun(await api<Run>(`/api/runs/${current.runId}`));
+      }
+    }
+    if (comparison.status !== "QUEUED" && comparison.status !== "RUNNING" && ws) {
+      ws.highlightBlock(null);
+      const byBlock = new Map<string, string[]>();
+      for (const e of comparison.entries) {
+        if (e.failedBlock) byBlock.set(e.failedBlock, [...(byBlock.get(e.failedBlock) ?? []), `${e.modelName}：${e.message ?? "失敗"}`]);
+      }
+      byBlock.forEach((lines, block) => ws.getBlockById(block.split("#")[0])?.setWarningText(lines.join("\n")));
+    }
+  }
 
   // --- live updates of the run we started
   useEffect(() => {
@@ -128,8 +154,8 @@ export default function ProgramEditor({ user, robots, missionId, runUpdate, onCl
   }, [robot?.live, run?.status]);
 
   // --- actions
-  function clearWarnings(ws: Blockly.WorkspaceSvg) {
-    ws.getAllBlocks(false).forEach((b) => b.setWarningText(null));
+  function clearWarnings(ws: Blockly.WorkspaceSvg | null) {
+    ws?.getAllBlocks(false).forEach((b) => b.setWarningText(null));
   }
 
   async function save(): Promise<number | null> {
@@ -164,24 +190,6 @@ export default function ProgramEditor({ user, robots, missionId, runUpdate, onCl
     }
   }
 
-  async function saveAndRun() {
-    const missionId = await save();
-    if (missionId == null || robotId == null) return;
-    setLogs([]);
-    setTrail([]);
-    try {
-      const started = await api<Run>(`/api/missions/${missionId}/runs`, { method: "POST", json: { robotId } });
-      setRun(started);
-    } catch (e) {
-      setError((e as Error).message);
-    }
-  }
-
-  async function stop() {
-    if (run) await api(`/api/runs/${run.id}/cancel`, { method: "POST" }).catch((e) => setError(e.message));
-  }
-
-  const running = run?.status === "RUNNING" || run?.status === "QUEUED";
 
   return (
     <section className="editor">
@@ -204,38 +212,30 @@ export default function ProgramEditor({ user, robots, missionId, runUpdate, onCl
         <div className="editor-side">
           <div className="card">
             <h3>執行</h3>
-            <label>手臂
-              <select value={robotId ?? ""} onChange={(e) => setRobotId(Number(e.target.value))}>
-                {runnable.map((r) => (
-                  <option key={r.id} value={r.id}>{r.name}{r.modelId ? "（模擬）" : ""}{r.live?.online ? "" : "（離線）"}</option>
-                ))}
-              </select>
-            </label>
-            <div className="row" style={{ marginTop: 8 }}>
-              {editable && <button className="primary" onClick={() => void saveAndRun()} disabled={!ready || running || robotId == null}>▶ 儲存並執行</button>}
-              {editable && <button onClick={() => void stop()} disabled={!running}>■ 停止</button>}
-            </div>
+            <RunPanel user={user} prepare={async () => { clearWarnings(workspace.current); return save(); }}
+              onProgress={(c, e) => void onProgress(c, e)}
+              onSelection={(modelIds, sceneId) => { setSelection({ modelIds, sceneId }); setCurrentModelId(null); }} compact />
             {run && (
               <p className="muted">
-                Run #{run.id}：<span className={`badge ${run.status.toLowerCase()}`}>{run.status}</span>
+                {run.robotName} · Run #{run.id}：<span className={`badge ${run.status.toLowerCase()}`}>{run.status}</span>
                 {" "}已移動 {run.currentStep ?? 0} 次　{run.message}
               </p>
             )}
           </div>
 
-          {robot?.modelId && model ? (
+          {model ? (
             <div className="card">
-              <RobotViewer modelId={robot.modelId} jointNames={model.armJoints.map((j) => j.name)}
-                jointValues={robot.live?.joints?.length ? robot.live.joints : model.params.homePose}
-                params={model.params} trail={trail} height={300} />
+              <RobotViewer modelId={model.id} jointNames={model.armJoints.map((j) => j.name)}
+                jointValues={robot?.live?.joints?.length === model.armJoints.length ? robot.live.joints : model.params.homePose}
+                scene={scene ? { id: scene.id, data: scene.data } : null} trail={trail} height={300} />
               <p className="muted mono">
-                {robot.live?.armStatus ?? "—"}
-                {robot.live?.tcp && `　TCP ${robot.live.tcp.xyz.map((v) => (v * 1000).toFixed(0)).join(", ")} mm`}
-                {robot.live?.io?.tool !== undefined && `　夾爪 ${robot.live.io.tool ? "閉合" : "打開"}`}
+                {model.name}：{simulating(robot) ? robot?.live?.armStatus ?? "連線中…" : "尚未載入（執行時自動載入）"}
+                {robot?.live?.tcp && `　TCP ${robot.live.tcp.xyz.map((v) => (v * 1000).toFixed(0)).join(", ")} mm`}
+                {robot?.live?.io?.tool !== undefined && `　夾爪 ${robot.live.io.tool ? "閉合" : "打開"}`}
               </p>
             </div>
           ) : (
-            <div className="card muted">選一台模擬手臂就能看到 3D 動作。在「模型」頁上傳 URDF 並建立模擬手臂。</div>
+            <div className="card muted">選一支手臂就能看到 3D 動作。到「手臂」頁新增手臂。</div>
           )}
 
           <div className="card console">

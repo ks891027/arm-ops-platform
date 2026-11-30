@@ -17,8 +17,8 @@ export interface CompileResult { program: { body: unknown[] }; errors: CompileEr
 
 /** Saved poses offered in the "move to pose" dropdown; refreshed before the editor opens. */
 let poseOptions: [string, string][] = [["（尚無姿態）", "-1"]];
-export function setPoseOptions(poses: { id: number; name: string }[]) {
-  poseOptions = poses.length ? poses.map((p) => [p.name, String(p.id)]) : [["（尚無姿態）", "-1"]];
+export function setPoseOptions(poses: { id: number; name: string; joints: number[] }[]) {
+  poseOptions = poses.length ? poses.map((p) => [`${p.name}（${p.joints.length} 軸）`, String(p.id)]) : [["（尚無姿態）", "-1"]];
 }
 
 const MOTION: [string, string][] = [["PTP 點到點", "PTP"], ["LIN 直線", "LIN"], ["FREE 自動避障", "FREE"]];
@@ -46,7 +46,7 @@ Blockly.common.defineBlocks(Blockly.common.createBlockDefinitionsFromJsonArray([
     previousStatement: null,
     nextStatement: null,
     colour: MOTION_COLOUR,
-    tooltip: "把工具中心點移到基座座標系的位置，工具姿態保持不變。任何手臂都能直接用。",
+    tooltip: "把工具中心點移到場景（世界）座標的位置，工具姿態保持不變。任何手臂都能直接用。",
   },
   {
     type: "armops_move_pose",
@@ -67,7 +67,7 @@ Blockly.common.defineBlocks(Blockly.common.createBlockDefinitionsFromJsonArray([
     previousStatement: null,
     nextStatement: null,
     colour: MOTION_COLOUR,
-    tooltip: "把工具中心點（TCP）移到基座座標系的位置。R=180、P=0 代表工具朝下。",
+    tooltip: "把工具中心點（TCP）移到場景（世界）座標的位置。R=180、P=0 代表工具朝下。",
   },
   {
     type: "armops_move_relative",
@@ -82,19 +82,20 @@ Blockly.common.defineBlocks(Blockly.common.createBlockDefinitionsFromJsonArray([
     previousStatement: null,
     nextStatement: null,
     colour: MOTION_COLOUR,
-    tooltip: "從目前位置沿基座 X/Y/Z 軸移動，姿態不變。",
+    tooltip: "從目前位置沿場景（世界）X/Y/Z 軸移動，姿態不變。",
   },
   {
     type: "armops_move_saved_pose",
-    message0: "移動到姿態 %1 方式 %2",
+    message0: "移動到姿態 %1 依 %2 方式 %3",
     args0: [
       { type: "field_dropdown", name: "POSE", options: () => poseOptions },
+      { type: "field_dropdown", name: "TARGET", options: [["工具位置", "tool"], ["關節角", "joints"]] },
       { type: "field_dropdown", name: "MOTION", options: MOTION },
     ],
     previousStatement: null,
     nextStatement: null,
     colour: MOTION_COLOUR,
-    tooltip: "移到「姿態」頁存好的關節角。",
+    tooltip: "移到存好的姿態。工具位置：任何手臂都能用（只要搆得到）；關節角：軸數要相同。",
   },
   {
     type: "armops_move_joints",
@@ -356,8 +357,8 @@ export function compile(workspace: Blockly.Workspace): CompileResult {
         return [{ id, op: "move_relative", motion, dx: value(b, "DX", "ΔX"), dy: value(b, "DY", "ΔY"), dz: value(b, "DZ", "ΔZ") }];
       case "armops_move_saved_pose": {
         const poseId = Number(b.getFieldValue("POSE"));
-        if (poseId < 0) { fail(b, "請先在「姿態」頁建立姿態"); return []; }
-        return [{ id, op: "move_saved_pose", poseId, motion }];
+        if (poseId < 0) { fail(b, "請先在手臂頁存一個姿態"); return []; }
+        return [{ id, op: "move_saved_pose", poseId, target: b.getFieldValue("TARGET") ?? "joints", motion }];
       }
       case "armops_move_joints": {
         const values = String(b.getFieldValue("JOINTS")).split(/[,，\s]+/).filter(Boolean).map(Number);
