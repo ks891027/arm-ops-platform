@@ -44,6 +44,27 @@ public class MissionController {
         return missionService.create(request);
     }
 
+    @PostMapping("/missions/programs")
+    @PreAuthorize("hasRole('OPERATOR')")
+    @ResponseStatus(HttpStatus.CREATED)
+    @Operation(summary = "Save a new block program (compiled program + Blockly workspace)")
+    public MissionDto createProgram(@Valid @RequestBody SaveProgramRequest request) {
+        return missionService.createProgram(request);
+    }
+
+    @PutMapping("/missions/{id}/program")
+    @PreAuthorize("hasRole('OPERATOR')")
+    public MissionDto updateProgram(@PathVariable Long id, @Valid @RequestBody SaveProgramRequest request) {
+        return missionService.updateProgram(id, request);
+    }
+
+    @DeleteMapping("/missions/{id}")
+    @PreAuthorize("hasRole('OPERATOR')")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void delete(@PathVariable Long id) {
+        missionService.delete(id);
+    }
+
     @PostMapping("/missions/{id}/runs")
     @PreAuthorize("hasRole('OPERATOR')")
     @ResponseStatus(HttpStatus.ACCEPTED)
@@ -63,6 +84,12 @@ public class MissionController {
     @PreAuthorize("hasRole('VIEWER')")
     public MissionRunDto run(@PathVariable Long runId) {
         return runService.get(runId);
+    }
+
+    @GetMapping("/runs/{runId}/logs")
+    @PreAuthorize("hasRole('VIEWER')")
+    public List<RunLogDto> logs(@PathVariable Long runId) {
+        return runService.logs(runId);
     }
 
     @PostMapping("/runs/{runId}/cancel")

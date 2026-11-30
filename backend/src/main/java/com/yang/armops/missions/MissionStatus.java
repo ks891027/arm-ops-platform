@@ -5,7 +5,7 @@ import java.util.Set;
 
 /**
  * QUEUED -> RUNNING -> SUCCEEDED | FAILED | CANCELED, and QUEUED can be
- * canceled or failed before it starts. Same idea as the store's PaymentStatus.
+ * canceled or failed before it starts. Allowed transitions are defined here only.
  */
 public enum MissionStatus {
     QUEUED,

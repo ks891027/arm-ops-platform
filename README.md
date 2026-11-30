@@ -1,116 +1,184 @@
 # Arm Ops Platform
 
-機器手臂維運平台：管理多台手臂、示教姿態、編排任務並派工、即時監看狀態，
-附件（照片、rosbag、log）存放在物件儲存，所有操作都留稽核紀錄。
+以網頁模擬機器手臂執行任務的平台。上傳任一廠牌手臂的 URDF，系統自動產生 MoveIt 2 設定並啟動模擬；
+使用者在場景中以積木組合任務，並可比較多支手臂完成同一任務的能力。不需要實體手臂，也不需要在本機安裝 ROS。
 
-開發與展示時用 **mock 手臂**（模擬 arm_interface web_console 的 HTTP API），不需要 ROS 或實機。
-要接真機時，只需要把位址改成機器人上的 web_console。
-怎麼串接的請看 [docs/robot-integration.md](docs/robot-integration.md)。
+## 功能
+
+- **手臂匯入**：上傳 URDF 套件（zip，含 mesh），或從內建清單匯入開源手臂（UR5e、UR10e、Kinova Gen3、Franka Panda、FANUC M-10iA、Pilz PRBT）。
+- **自動產生模擬設定**：由 URDF 產生 SRDF、運動學、關節限制與 ros2_control 設定，於 MoveIt 2 + mock 硬體上執行。
+- **3D 模擬與手動操作**：即時顯示手臂狀態與 TCP，支援關節滑桿、直角座標微動、夾爪 IO。
+- **場景**：設定手臂安裝位置、地板與物件（方塊、圓柱、球、STL / OBJ / DAE 模型），規劃時自動避障與碰撞檢查。
+- **共用姿態表**：記錄關節角與工具位置（場景座標），可跨手臂使用並檢查軸數。
+- **任務**：簡易任務（姿態序列）或積木任務（移動、直線、夾爪、等待、迴圈、條件、變數），執行中即時標示積木。
+- **多手臂比較**：同一任務、同一場景依序在多支手臂上執行，彙整成功與否、失敗原因、動作數與耗時。
+- **平台功能**：JWT 登入、角色權限（VIEWER / OPERATOR / ADMIN）、稽核日誌、附件儲存（S3 相容）、WebSocket 即時推播、Prometheus / Grafana 監控。
+
+## 架構
 
 ```
-React ──REST / WebSocket──▶ Spring Boot ──HTTP──▶ web_console（真機）或 mock-robot
-                              │    │    │
-                         MariaDB MinIO Prometheus ──▶ Grafana
+React（Blockly、three.js）──REST / WebSocket──▶ Spring Boot ──HTTP──▶ sim-runtime × N
+                                                  │    │    │            （ROS 2 Humble + MoveIt 2）
+                                             MariaDB MinIO Prometheus ──▶ Grafana
 ```
 
-## 技術對照
+| 元件 | 技術 | 說明 |
+|---|---|---|
+| `frontend/` | React、TypeScript、Vite、Blockly、three.js | 操作介面、積木編輯器、3D 檢視 |
+| `backend/` | Java 21、Spring Boot 3.5、Spring Security、JPA、Flyway | API、權限、模擬器排程、任務執行、多手臂比較 |
+| `sim-runtime/` | ROS 2 Humble、MoveIt 2、ros2_control、Python | 每個容器模擬一支手臂：產生設定、規劃、執行 |
+| MariaDB | 11.4 | 手臂、場景、姿態、任務與執行紀錄 |
+| MinIO | S3 API | URDF 套件、場景模型、附件 |
+| Prometheus / Grafana | | 指標收集與儀表板 |
 
-| 想練的技術 | 在這個專案的哪裡 |
-|---|---|
-| Spring Boot / Java | `backend/`：REST、Validation、Scheduling、WebSocket |
-| 身分登入 | `auth/`：JWT 登入，`JwtAuthenticationFilter` |
-| 權限管理 RBAC | `SecurityConfig#roleHierarchy`（ADMIN > OPERATOR > VIEWER）＋ 各 controller 的 `@PreAuthorize` |
-| 表單填寫 | 前端：姿態表單（6 軸）、任務編輯器（動態步驟）、新增手臂；後端 Bean Validation |
-| 檔案 / 照片上傳 | `files/`：multipart 上傳到 MinIO（S3 API），下載經由後端串流 |
-| 稽核日誌後台 | `audit/`：登入、登入失敗、建立／執行／取消任務、上傳等都會記錄；ADMIN 有查詢頁 |
-| MariaDB | Flyway migration `db/migration/V1__initial_schema.sql`；用 unique index 保證「一台手臂同時只跑一個任務」 |
-| React | `frontend/`：Vite + TypeScript，STOMP 即時更新 |
-| 即時推播 | STOMP over WebSocket：`/topic/robots/{id}`、`/topic/runs` |
-| Prometheus / Grafana | `/actuator/prometheus`；自訂指標 `armops_robots_online`、`armops_mission_runs_total`、`armops_mission_step_duration_seconds`；Grafana dashboard 自動佈建 |
-| Docker | 每個服務一個 Dockerfile，`docker-compose.yml` 一次起 9 個服務 |
-| Kubernetes | `deploy/k8s/`：Deployment、Service、ConfigMap、Secret、PVC、probe、kustomize |
-| CI/CD | `.github/workflows/ci.yml`：後端測試（Testcontainers）、前端 build、mock 測試、建 image |
-| 測試 | JUnit 5、MockRestServiceServer（鎖定 web_console 協定）、Testcontainers MariaDB 整合測試 |
+詳細說明：
+- [docs/simulation.md](docs/simulation.md)：URDF 轉換流程、模擬參數、場景、姿態、積木、驗證結果
+- [docs/architecture.md](docs/architecture.md)：後端架構、模擬器排程、任務執行、多手臂比較、安全性
+- [deploy/k8s/README.md](deploy/k8s/README.md)：Kubernetes 部署
 
-MongoDB 沒有放進來：目前資料都是關聯式的。適合用 MongoDB 的場景是大量遙測歷史
-（每 500 ms 一筆關節角），可以當作下一步練習。
+## 快速開始
 
-## 快速開始（全部在 Docker）
-
-需要 Docker。
+需求：Docker（Linux 的 Docker Engine，或 Windows / macOS 的 Docker Desktop），可用記憶體 4 GB 以上、磁碟約 6 GB。
 
 ```bash
-cp .env.example .env      # 填密碼；JWT_SECRET 可用 openssl rand -base64 48 產生
-docker compose up --build
+git clone https://github.com/ks891027/arm-ops-platform.git
+cd arm-ops-platform
+cp .env.example .env      # 設定密碼；JWT_SECRET 可用 openssl rand -base64 48 產生
+docker compose up --build # 首次建置需下載 ROS 2 / MoveIt，約 10–20 分鐘
 ```
 
-| 網址 | 內容 |
+開啟 <http://localhost:8080>，以 `admin@armops.local` 與 `.env` 中的 `ADMIN_PASSWORD` 登入。
+
+也可以直接使用已發佈的映像（不需建置），見 [CI/CD](#cicd)。
+
+| 位址 | 服務 |
 |---|---|
-| <http://localhost:8080> | 前端（帳號 `admin@armops.local`，密碼是 `.env` 的 `ADMIN_PASSWORD`） |
-| <http://localhost:8081/swagger-ui.html> | API 文件 |
-| <http://localhost:3000> | Grafana（admin / `GRAFANA_PASSWORD`），資料夾 Arm Ops |
+| <http://localhost:8080> | 網頁介面 |
+| <http://localhost:8081/swagger-ui.html> | API 文件（OpenAPI） |
+| <http://localhost:3000> | Grafana（帳號 admin，密碼 `GRAFANA_PASSWORD`） |
 | <http://localhost:9090> | Prometheus |
-| <http://localhost:9001> | MinIO console |
+| <http://localhost:9001> | MinIO 管理介面 |
 
-第一次使用：
-1. 在「手臂」頁新增兩台：`http://mock-robot-1:8090`、`http://mock-robot-2:8090`（第二台有 30% 失敗率）。
-2. 在「姿態」頁輸入或記錄幾個姿態。
-3. 在「任務」頁組成任務並執行。
-4. 到「執行紀錄」頁看即時進度、取消執行、上傳附件。
+## 使用流程
 
-## 本機開發
+1. **手臂** → 新增手臂：上傳 URDF 套件或匯入開源手臂，進入手臂頁後按「啟動模擬」。
+2. **場景** → 新增場景：設定安裝位置、地板與物件，必要時上傳工作站模型。
+3. 在手臂頁選擇場景，移動手臂並「儲存目前姿態」。
+4. **任務** → 新增任務：選擇簡易任務或積木任務並編輯。
+5. 執行：選擇場景與一支或多支手臂，檢視執行過程與比較結果。
+
+## 設定
+
+`.env`（由 `.env.example` 複製）：
+
+| 變數 | 說明 |
+|---|---|
+| `DB_PASSWORD`、`DB_ROOT_PASSWORD` | MariaDB 密碼 |
+| `JWT_SECRET` | JWT 簽章金鑰，至少 32 字元 |
+| `ADMIN_EMAIL`、`ADMIN_PASSWORD` | 首次啟動時建立的管理員帳號 |
+| `S3_ACCESS_KEY`、`S3_SECRET_KEY` | 物件儲存帳號 |
+| `GRAFANA_PASSWORD` | Grafana 管理員密碼 |
+
+其他：
+
+| 變數 | 位置 | 說明 |
+|---|---|---|
+| `SIM_RUNTIMES` | backend | 模擬器位址清單（逗號分隔）；增加模擬器即可同時模擬更多手臂 |
+| `S3_ENDPOINT` | backend | S3 相容儲存位址，可改用 AWS S3、RustFS、SeaweedFS 等 |
+| `ARMOPS_READY_TIMEOUT` | sim-runtime | 等待 MoveIt 啟動的秒數（預設 90），效能較低的機器可調高 |
+
+## 支援平台
+
+所有服務映像均以多架構基底建置（linux/amd64、linux/arm64），於建置時自動對應主機架構。
+
+| 平台 | 執行方式 | 驗證狀態 |
+|---|---|---|
+| Linux x86_64 | Docker Engine | 已完整驗證 |
+| Windows 10 / 11 | Docker Desktop（WSL 2） | 使用 linux/amd64 映像 |
+| macOS（Intel） | Docker Desktop | 使用 linux/amd64 映像 |
+| macOS（Apple Silicon） | Docker Desktop | 使用 linux/arm64 映像；已驗證可建置，尚未於實機執行驗證 |
+| Linux arm64 | Docker Engine | 使用 linux/arm64 映像 |
+
+- 資源用量（實測）：整體約 1.5 GB 記憶體；後端約 0.7 GB，每個已載入手臂的模擬器約 0.15 GB。
+- Windows：`.gitattributes` 固定使用 LF 換行，避免 `core.autocrlf` 造成容器腳本無法執行；建議將專案放在 WSL 檔案系統中。
+- 瀏覽器需支援 WebGL。
+
+## 開發
 
 ```bash
-docker compose up -d mariadb minio mock-robot-1 mock-robot-2
-cd backend && ./mvnw spring-boot:run          # :8081，需要 JDK 17+
-cd frontend && npm install && npm run dev     # :5173，/api 與 /ws 會 proxy 到 :8081
+docker compose up -d mariadb minio sim-runtime-1 sim-runtime-2
+cd backend && ./mvnw spring-boot:run          # :8081，需要 JDK 21
+cd frontend && npm install && npm run dev     # :5173，/api 與 /ws 轉送至 :8081
 ```
 
-本機跑後端時，手臂位址填 `http://localhost:8091` / `http://localhost:8092`。
+本機執行後端時，預設模擬器位址為 `http://localhost:8093`、`http://localhost:8094`。
 
-## 測試
+測試：
 
 ```bash
-cd backend && ./mvnw verify                        # 需要 Docker（Testcontainers）
-cd frontend && npm run build                       # 含 TypeScript 型別檢查
-cd mock-robot && python3 -m unittest -v
+cd backend && ./mvnw verify                                   # 單元與整合測試（Testcontainers，需要 Docker）
+cd frontend && npm run build                                  # TypeScript 型別檢查與建置
+cd sim-runtime && python3 -m unittest discover -s tests -t .  # URDF、場景與 MoveIt 設定產生（不需 ROS）
 ```
+
+## CI/CD
+
+| 觸發條件 | Workflow | 內容 |
+|---|---|---|
+| Pull request、推送至 main | `.github/workflows/ci.yml` | 後端測試、前端建置、sim-runtime 測試、建置所有映像 |
+| 推送版本標籤（`v*.*.*`） | `.github/workflows/release.yml` | 執行 CI → 建置 linux/amd64 + linux/arm64 映像並推送至 GHCR → 建立 GitHub Release |
+| 每週 | `.github/dependabot.yml` | 檢查 Maven、npm、Docker 基底映像與 Actions 更新 |
+
+發佈新版本：
+
+```bash
+git checkout main && git pull
+git tag -a v0.1.0 -m "v0.1.0" && git push origin v0.1.0
+```
+
+使用已發佈的映像：
+
+```bash
+cp .env.example .env
+ARMOPS_IMAGE_PREFIX=ghcr.io/ks891027/arm-ops ARMOPS_VERSION=0.1.0 \
+  docker compose -f docker-compose.yml -f deploy/docker-compose.ghcr.yml up -d --no-build
+```
+
+版本號遵循語意化版本（`MAJOR.MINOR.PATCH`）；`0.x` 版本期間 API 仍可能變動。
 
 ## 專案結構
 
 ```
 backend/src/main/java/com/yang/armops/
-  auth/       JWT、SecurityConfig（角色階層）、登入
-  users/      使用者、AdminBootstrap
-  audit/      稽核日誌
-  robots/     手臂、即時狀態 registry、狀態事件
-  gateway/    RobotGateway 介面與 web_console HTTP 實作  ← 串接機器人
-  telemetry/  輪詢手臂、WebSocket 推播
-  poses/      姿態（手動輸入 / 從手臂記錄）
-  missions/   任務、執行狀態機、MissionExecutor          ← 派工與執行
-  files/      附件上傳（MinIO / S3）
-frontend/     React + Vite + TypeScript
-mock-robot/   假 web_console（Python 標準函式庫）
-deploy/       Prometheus、Grafana、Kubernetes
-docs/         robot-integration.md
+  auth/         JWT、安全性設定、登入
+  users/        使用者管理
+  audit/        稽核日誌
+  models/       手臂（URDF 上傳、解析、參數）、模擬器排程、開源手臂匯入
+  scenes/       場景（物件、安裝位置、模型檔）
+  robots/       模擬器實例、即時狀態、手動操作
+  gateway/      模擬器通訊介面與 HTTP 實作
+  telemetry/    狀態輪詢、WebSocket 推播
+  poses/        共用姿態表
+  programs/     積木程式解析與直譯
+  missions/     任務與執行
+  comparisons/  多手臂比較
+  files/        物件儲存與附件
+frontend/       網頁介面
+sim-runtime/    模擬器（ROS 2 Humble + MoveIt 2）
+deploy/         Prometheus、Grafana、Kubernetes、GHCR compose 設定
+docs/           技術文件
 ```
 
-## 設計重點（面試可以講的）
+## 已知限制
 
-- **Gateway 隔離外部系統**：手臂通訊都在 `RobotGateway` 後面，和 store 專案的 `PaymentGateway` 是同一個模式。測試換成 fake，未來可以換 rosbridge。
-- **資料庫保證不變條件**：`mission_runs.active_robot_id` 加 unique index。MariaDB 沒有 partial index，但 unique index 允許多個 NULL，所以「執行中才填值、結束清成 NULL」就能保證一台手臂只有一個執行中的任務。
-- **commit 之後才開始執行**：`@TransactionalEventListener`，避免背景執行緒讀到還沒 commit 的資料。
-- **長時間工作不佔交易**：和手臂溝通時不持有 DB 交易，每次狀態更新是一個短交易。
-- **狀態機**：`MissionStatus` 集中定義合法轉換，加上 `@Version` 樂觀鎖。
-- **處理真實世界的雜訊**：`/arm_status` 會殘留上一步的狀態，所以要用「看過忙碌、grace 時間、關節角到位」三個條件一起判斷（見 docs）。
-- **重啟復原**：後端啟動時，把中斷的 run 標成 FAILED，釋放手臂。
-- **即時資料 vs 歷史資料**：最新狀態放記憶體並用 WebSocket 推播；只有狀態「轉換」才寫進資料庫。
+- 僅做幾何層級的模擬（可達性、碰撞），不包含重力、接觸力等物理效果，也不控制實體手臂。
+- 僅接受 URDF；xacro 需先展開（`ros2 run xacro xacro robot.urdf.xacro > robot.urdf`）。
+- 每個模擬器同時模擬一支手臂；多手臂比較依序執行。
+- 後端目前僅支援單一副本（即時狀態與執行緒在同一行程內）。
 
-## 限制
+其他細節見 [docs/architecture.md](docs/architecture.md#9-限制與後續規劃) 與 [docs/simulation.md](docs/simulation.md#10-限制)。
 
-backend 目前只能單一 replica（即時狀態和 executor 都在同一個行程內），其他限制見
-[docs/robot-integration.md](docs/robot-integration.md#9-限制與下一步)。
+## 第三方元件
 
-**注意**：
-- MinIO 已在 2025 年停止發布社群版 Docker image，這裡用的是最後一版凍結的 `bitnamilegacy/minio`。
-- 後端走的是 S3 API，所以可以直接換成 RustFS、SeaweedFS 或 AWS S3，只要改 `S3_ENDPOINT`。
+- 開源手臂描述來自 ROS 套件（BSD / Apache 2.0 授權），於建置模擬器映像時由 apt 安裝，不包含在本 repository 中；各手臂授權見 [docs/simulation.md](docs/simulation.md)。
+- 物件儲存使用 `bitnamilegacy/minio`（MinIO 已停止發布社群版映像）；後端使用標準 S3 API，可替換為其他 S3 相容服務。

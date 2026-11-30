@@ -33,6 +33,16 @@ public class GlobalExceptionHandler {
         return ResponseEntity.badRequest().body(errors);
     }
 
+    @ExceptionHandler(com.yang.armops.programs.ProgramException.class)
+    public ResponseEntity<Map<String, String>> handleProgram(com.yang.armops.programs.ProgramException ex) {
+        var body = new HashMap<String, String>();
+        body.put("error", ex.getMessage());
+        if (ex.blockId() != null) {
+            body.put("blockId", ex.blockId());   // the editor highlights this block
+        }
+        return ResponseEntity.badRequest().body(body);
+    }
+
     @ExceptionHandler(IllegalArgumentException.class)
     public ResponseEntity<ErrorDto> handleIllegalArgument(IllegalArgumentException ex) {
         return ResponseEntity.badRequest().body(new ErrorDto(ex.getMessage()));

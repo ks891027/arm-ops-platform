@@ -24,6 +24,10 @@ public class RobotStateRegistry {
         return states.put(state.robotId(), state);
     }
 
+    public void remove(Long robotId) {
+        states.remove(robotId);
+    }
+
     public long countOnline() {
         return states.values().stream().filter(RobotLiveState::online).count();
     }

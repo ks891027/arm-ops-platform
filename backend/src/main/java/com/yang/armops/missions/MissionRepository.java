@@ -18,4 +18,6 @@ public interface MissionRepository extends JpaRepository<Mission, Long> {
     List<Mission> findAllWithSteps();
 
     boolean existsByName(String name);
+
+    Optional<Mission> findByName(String name);
 }

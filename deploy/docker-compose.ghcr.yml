@@ -1,0 +1,12 @@
+# Use published images from GitHub Container Registry instead of building:
+#   ARMOPS_IMAGE_PREFIX=ghcr.io/<owner>/arm-ops ARMOPS_VERSION=0.1.0 \
+#     docker compose -f docker-compose.yml -f deploy/docker-compose.ghcr.yml up -d --no-build
+services:
+  sim-runtime-1:
+    image: ${ARMOPS_IMAGE_PREFIX:?set ARMOPS_IMAGE_PREFIX, e.g. ghcr.io/<owner>/arm-ops}-sim-runtime:${ARMOPS_VERSION:-latest}
+  sim-runtime-2:
+    image: ${ARMOPS_IMAGE_PREFIX}-sim-runtime:${ARMOPS_VERSION:-latest}
+  backend:
+    image: ${ARMOPS_IMAGE_PREFIX}-backend:${ARMOPS_VERSION:-latest}
+  frontend:
+    image: ${ARMOPS_IMAGE_PREFIX}-frontend:${ARMOPS_VERSION:-latest}

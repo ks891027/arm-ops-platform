@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import { Client } from "@stomp/stompjs";
-import type { LiveState, Run } from "./api";
+import type { LiveState, Run, RunLog } from "./api";
 
 /**
  * Subscribes to the backend's STOMP topics:
@@ -35,4 +35,25 @@ export function useLiveUpdates(
     client.activate();
     return () => { void client.deactivate(); };
   }, [token, ids]);
+}
+
+/** Console output of one run: /topic/runs/{id}/logs. */
+export function useRunLogs(token: string | null, runId: number | null, onLog: (log: RunLog) => void) {
+  const handler = useRef(onLog);
+  handler.current = onLog;
+
+  useEffect(() => {
+    if (!token || runId == null) return;
+    const scheme = window.location.protocol === "https:" ? "wss" : "ws";
+    const client = new Client({
+      brokerURL: `${scheme}://${window.location.host}/ws`,
+      connectHeaders: { Authorization: `Bearer ${token}` },
+      reconnectDelay: 3000,
+    });
+    client.onConnect = () => {
+      client.subscribe(`/topic/runs/${runId}/logs`, (m) => handler.current(JSON.parse(m.body)));
+    };
+    client.activate();
+    return () => { void client.deactivate(); };
+  }, [token, runId]);
 }

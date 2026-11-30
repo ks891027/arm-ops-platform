@@ -19,8 +19,8 @@ spring:
           time_zone: UTC
   servlet:
     multipart:
-      max-file-size: 200MB
-      max-request-size: 200MB
+      max-file-size: 300MB
+      max-request-size: 300MB
 
 app:
   jwt:
@@ -37,6 +37,9 @@ app:
     step-timeout: 120s          # one move longer than this is cancelled and failed
     start-grace: 3s             # how long a stale "failed:" status is tolerated after execute
     joint-tolerance: 0.01       # rad; "arrived" = every joint within this of the target
+  simulation:
+    # one URL per simulation runtime container (sim-runtime/); each runs one simulated arm
+    runtimes: ${SIM_RUNTIMES:http://localhost:8093,http://localhost:8094}
   storage:
     endpoint: ${S3_ENDPOINT:http://localhost:9000}
     access-key: ${S3_ACCESS_KEY:minioadmin}

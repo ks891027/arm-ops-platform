@@ -33,11 +33,23 @@ public class MissionRun {
     @Setter
     private Integer currentStep;
 
+    /** Block the program is executing (or failed on), for highlighting in the editor. */
+    @Setter
+    private String currentBlock;
+
     private int totalSteps;
 
     private String message;
 
     private Long requestedBy;
+
+    /** Scene the arm was simulated in (null = floor only). */
+    @Setter
+    private Long sceneId;
+
+    /** Set when the run is part of a multi-arm comparison. */
+    @Setter
+    private Long comparisonId;
 
     @Column(name = "created_at", insertable = false, updatable = false)
     private Instant createdAt;

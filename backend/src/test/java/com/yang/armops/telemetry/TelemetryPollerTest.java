@@ -34,7 +34,8 @@ class TelemetryPollerTest {
     @BeforeEach
     void setUp() {
         poller = new TelemetryPoller(new TelemetryProperties(Duration.ofMillis(500)), mock(RobotRepository.class),
-                robotService, gateway, registry, mock(SimpMessagingTemplate.class), new SimpleMeterRegistry());
+                robotService, gateway, registry, mock(SimpMessagingTemplate.class), new SimpleMeterRegistry(),
+                mock(com.yang.armops.models.SimulationService.class));
     }
 
     private void robotReports(String status) {

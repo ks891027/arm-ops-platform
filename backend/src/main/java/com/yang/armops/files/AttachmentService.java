@@ -4,13 +4,6 @@ import com.yang.armops.audit.AuditService;
 import com.yang.armops.auth.CurrentUser;
 import com.yang.armops.common.NotFoundException;
 import com.yang.armops.missions.MissionRunRepository;
-import io.minio.BucketExistsArgs;
-import io.minio.GetObjectArgs;
-import io.minio.MakeBucketArgs;
-import io.minio.MinioClient;
-import io.minio.PutObjectArgs;
-import io.minio.RemoveObjectArgs;
-import io.minio.errors.ErrorResponseException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -38,13 +31,11 @@ public class AttachmentService {
     private static final Set<String> ALLOWED_EXTENSIONS =
             Set.of("jpg", "jpeg", "png", "webp", "mcap", "db3", "zip", "log", "txt", "yaml", "yml", "csv");
 
-    private final MinioClient minio;
-    private final StorageProperties properties;
+    private final ObjectStore objectStore;
     private final AttachmentRepository repository;
     private final MissionRunRepository runRepository;
     private final AuditService auditService;
     private final TransactionTemplate transaction;
-    private volatile boolean bucketReady;
 
     public record Download(Attachment attachment, InputStream content) {
     }
@@ -92,52 +83,23 @@ public class AttachmentService {
 
     public Download open(Long id) {
         var attachment = repository.findById(id).orElseThrow(() -> new NotFoundException("Attachment " + id + " not found"));
-        try {
-            var stream = minio.getObject(GetObjectArgs.builder()
-                    .bucket(properties.bucket()).object(attachment.getObjectKey()).build());
-            return new Download(attachment, stream);
-        } catch (Exception ex) {
-            throw new StorageException("Could not read " + attachment.getFilename() + " from storage", ex);
+        var stream = objectStore.get(attachment.getObjectKey());
+        if (stream == null) {
+            throw new NotFoundException("The file of attachment " + id + " is missing in storage");
         }
+        return new Download(attachment, stream);
     }
 
     private void putObject(String key, MultipartFile file, String contentType) {
         try (var in = file.getInputStream()) {
-            ensureBucket();
-            minio.putObject(PutObjectArgs.builder()
-                    .bucket(properties.bucket()).object(key)
-                    .stream(in, file.getSize(), -1)
-                    .contentType(contentType)
-                    .build());
-        } catch (Exception ex) {
+            objectStore.put(key, in, file.getSize(), contentType);
+        } catch (java.io.IOException ex) {
             throw new StorageException("Could not store the file", ex);
         }
     }
 
-    private synchronized void ensureBucket() throws Exception {
-        if (bucketReady) {
-            return;
-        }
-        var bucket = properties.bucket();
-        if (!minio.bucketExists(BucketExistsArgs.builder().bucket(bucket).build())) {
-            try {
-                minio.makeBucket(MakeBucketArgs.builder().bucket(bucket).build());
-            } catch (ErrorResponseException ex) {
-                // Another backend instance created it in the meantime: fine.
-                if (!"BucketAlreadyOwnedByYou".equals(ex.errorResponse().code())) {
-                    throw ex;
-                }
-            }
-        }
-        bucketReady = true;
-    }
-
     private void removeObjectQuietly(String key) {
-        try {
-            minio.removeObject(RemoveObjectArgs.builder().bucket(properties.bucket()).object(key).build());
-        } catch (Exception ex) {
-            log.warn("Could not remove orphan object {}: {}", key, ex.getMessage());
-        }
+        objectStore.remove(key);
     }
 
     /** Keep only the last path segment and safe characters (no "../", no control chars). */

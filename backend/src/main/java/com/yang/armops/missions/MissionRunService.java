@@ -23,7 +23,22 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Duration;
 import java.time.Instant;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.yang.armops.gateway.MotionType;
+import com.yang.armops.gateway.Speed;
+import com.yang.armops.models.RobotModelService;
+import com.yang.armops.poses.PoseRepository;
+import com.yang.armops.programs.Program;
+import com.yang.armops.programs.ProgramParser;
+import com.yang.armops.programs.ProgramPoses;
+import com.yang.armops.programs.SavedPose;
+import com.yang.armops.robots.Robot;
+
+import java.util.ArrayList;
 import java.util.EnumSet;
+import java.util.HashMap;
+import java.util.List;
 import java.util.Optional;
 
 /**
@@ -46,6 +61,10 @@ public class MissionRunService {
     private final AuditService auditService;
     private final ApplicationEventPublisher events;
     private final MeterRegistry meterRegistry;
+    private final RunLogRepository logRepository;
+    private final PoseRepository poseRepository;
+    private final RobotModelService modelService;
+    private final ObjectMapper objectMapper;
 
     @Transactional(readOnly = true)
     public Page<MissionRunDto> list(Long robotId, Pageable pageable) {
@@ -62,6 +81,12 @@ public class MissionRunService {
 
     @Transactional
     public MissionRunDto start(Long missionId, Long robotId) {
+        return start(missionId, robotId, null);
+    }
+
+    /** @param comparisonId set when a multi-arm comparison starts the run */
+    @Transactional
+    public MissionRunDto start(Long missionId, Long robotId, Long comparisonId) {
         var mission = missionService.find(missionId);
         var robot = robotService.find(robotId);
         if (!robot.isEnabled()) {
@@ -71,6 +96,10 @@ public class MissionRunService {
                 .filter(RobotLiveState::online)
                 .filter(s -> s.updatedAt().isAfter(Instant.now().minus(STALE_AFTER)))
                 .orElseThrow(() -> new ConflictException(robot.getName() + " is offline"));
+        if (ArmStatus.parse(live.armStatus()).hasNoModel()) {
+            throw new ConflictException(robot.getName() + " has no robot model loaded (" + live.armStatus()
+                    + "); it is reloaded automatically, try again in a few seconds");
+        }
         if (ArmStatus.parse(live.armStatus()).isBusy()) {
             throw new ConflictException(robot.getName() + " is busy (" + live.armStatus() + ")");
         }
@@ -81,6 +110,9 @@ public class MissionRunService {
         }
 
         var run = new MissionRun(mission, robot, CurrentUser.id());
+        run.setSceneId(robot.getSceneId());
+        run.setComparisonId(comparisonId);
+        robot.setLastUsedAt(Instant.now());
         try {
             runRepository.saveAndFlush(run);
         } catch (DataIntegrityViolationException ex) {
@@ -113,7 +145,11 @@ public class MissionRunService {
 
     // ---- called by MissionExecutor (background thread, no user) ----
 
-    /** QUEUED -> RUNNING. Empty if the run was canceled in the meantime. */
+    /**
+     * QUEUED -> RUNNING, and everything the executor needs: the program (a
+     * step mission becomes an equivalent program), the saved poses it uses
+     * and the robot's home pose. Empty if the run was canceled in the meantime.
+     */
     @Transactional
     public Optional<RunPlan> markRunning(Long runId) {
         var run = find(runId);
@@ -122,26 +158,93 @@ public class MissionRunService {
         }
         run.transitionTo(MissionStatus.RUNNING, null);
         var mission = missionService.find(run.getMission().getId());
-        var targets = mission.getSteps().stream().map(MissionStep::toTarget).toList();
+        var program = mission.getProgram() != null ? parse(mission.getProgram()) : fromSteps(mission);
+        var poses = new HashMap<Long, SavedPose>();
+        for (var poseId : ProgramPoses.referenced(program)) {
+            poseRepository.findById(poseId).ifPresent(p -> poses.put(poseId, new SavedPose(p.getName(), p.getJoints(), p.getTcp())));
+        }
         publishChange(run);
-        return Optional.of(new RunPlan(runId, run.getRobot().toEndpoint(), targets));
+        return Optional.of(new RunPlan(runId, run.getRobot().toEndpoint(), program, poses, home(run.getRobot())));
     }
 
     @Transactional
-    public void updateProgress(Long runId, int step, String message) {
+    public void updateProgress(Long runId, int step, String blockId, String message) {
         var run = find(runId);
         run.setCurrentStep(step);
+        run.setCurrentBlock(blockId);
         run.setMessage(message);
         publishChange(run);
     }
 
     @Transactional
     public void finish(Long runId, MissionStatus status, String message) {
+        finish(runId, status, message, null);
+    }
+
+    /** @param blockId block the program failed on; kept so the editor can show it */
+    @Transactional
+    public void finish(Long runId, MissionStatus status, String message, String blockId) {
         var run = find(runId);
         run.transitionTo(status, message);
+        if (blockId != null) {
+            run.setCurrentBlock(blockId);
+        }
         auditService.record("RUN_" + status, "mission_run", runId, message);
         meterRegistry.counter("armops.mission.runs", "status", status.name()).increment();
         publishChange(run);
+    }
+
+    @Transactional
+    public void appendLog(Long runId, String blockId, String level, String message) {
+        var log = new RunLog();
+        log.setRunId(runId);
+        log.setBlockId(blockId);
+        log.setLevel(level);
+        log.setMessage(message.length() > 500 ? message.substring(0, 497) + "..." : message);
+        logRepository.save(log);
+        events.publishEvent(new RunEvents.RunLogged(RunLogDto.from(log)));
+    }
+
+    @Transactional(readOnly = true)
+    public List<RunLogDto> logs(Long runId) {
+        find(runId);
+        return logRepository.findTop500ByRunIdOrderByIdAsc(runId).stream().map(RunLogDto::from).toList();
+    }
+
+    private Program parse(String json) {
+        try {
+            return ProgramParser.parse(objectMapper.readTree(json));
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException("Stored program is not valid JSON", e);
+        }
+    }
+
+    /** Old-style mission: set the step's speed, then go to its pose. */
+    private static Program fromSteps(Mission mission) {
+        var body = new ArrayList<Program.Stmt>();
+        for (var step : mission.getSteps()) {
+            var id = "step-" + step.getStepOrder();
+            body.add(new Program.SetSpeed(id, new Program.Num(step.getSpeed() == Speed.HIGH ? 30 : 10)));
+            body.add(new Program.MoveSavedPose(id, step.getPose().getId(), false, MotionType.PTP));
+        }
+        return new Program(body);
+    }
+
+    /** Home pose from the robot model (zeros clamped into the limits when none is set). */
+    private List<Double> home(Robot robot) {
+        if (robot.getModelId() == null) {
+            return null; // a robot without a model (API / tests): no home, no joint count
+        }
+        var model = modelService.find(robot.getModelId());
+        var params = modelService.params(model);
+        if (params.homePose() != null) {
+            return params.homePose();
+        }
+        // no home set: zero, clamped into each joint's limits (0 is outside some arms' ranges)
+        return modelService.structure(model).armJoints(params.baseLink(), params.tipLink()).stream()
+                .map(j -> j.lower() == null || j.upper() == null || j.type().equals("continuous")
+                        ? 0.0 : Math.min(Math.max(0.0, j.lower()), j.upper()))
+                .toList();
     }
 
     /**
