@@ -7,6 +7,7 @@ import org.springframework.test.context.DynamicPropertyRegistrar;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.MariaDBContainer;
 import org.testcontainers.containers.wait.strategy.Wait;
+import org.testcontainers.containers.wait.strategy.WaitAllStrategy;
 import org.testcontainers.utility.DockerImageName;
 
 @TestConfiguration(proxyBeanMethods = false)
@@ -24,7 +25,12 @@ public class TestcontainersConfiguration {
                 .withEnv("MINIO_ROOT_USER", "armops-test")
                 .withEnv("MINIO_ROOT_PASSWORD", "armops-test-secret")
                 .withExposedPorts(9000)
-                .waitingFor(Wait.forHttp("/minio/health/live").forPort(9000));
+                // The Bitnami entrypoint starts MinIO in the background for setup, stops it and
+                // starts it again: the health check already passes during the first start, and
+                // requests in the restart window get "connection reset". Wait for the final start.
+                .waitingFor(new WaitAllStrategy()
+                        .withStrategy(Wait.forLogMessage(".*API: http.*\\n", 1))
+                        .withStrategy(Wait.forHttp("/minio/health/live").forPort(9000)));
     }
 
     @Bean
