@@ -5,13 +5,14 @@
 One runtime = one simulated arm. POST a model bundle to /api/model and the
 runtime generates a MoveIt config (generator.py), (re)starts the ROS stack
 (launch_stack.py) and reports diagnostics; the backend then plans/executes
-through the web_console-compatible API in bridge.py.
+through the HTTP API in bridge.py. Open-source sample arms are served by samples.py.
 
 Environment:
     ARMOPS_PORT            HTTP port (default 8090)
     ARMOPS_WORK_DIR        where bundles are extracted (default /tmp/armops-sim)
     ARMOPS_DEFAULT_MODEL   directory with a URDF + robot.yaml to load at start-up
-    ROS_LOCALHOST_ONLY / ROS_DOMAIN_ID   keep the simulated arm off the real robot network
+    ARMOPS_READY_TIMEOUT   seconds to wait for MoveIt to come up (default 90)
+    ROS_LOCALHOST_ONLY / ROS_DOMAIN_ID   keep the simulated arm's DDS traffic inside the container
 """
 
 from __future__ import annotations
@@ -34,12 +35,13 @@ import rclpy
 from rclpy.executors import MultiThreadedExecutor
 
 from .bridge import RequestError, SimBridge, json_body
+from . import samples
 from .generator import generate
 
 LAUNCH_FILE = Path(__file__).with_name("launch_stack.py")
 MAX_BUNDLE_BYTES = 300 * 1024 * 1024
 MAX_ENTRIES = 5000
-READY_TIMEOUT = 90.0
+READY_TIMEOUT = float(os.environ.get("ARMOPS_READY_TIMEOUT", "90"))  # seconds; raise on slow machines
 
 
 class Runtime:
@@ -109,17 +111,20 @@ class Runtime:
             self._start_stack(config.directory)
             self.bridge.wait_until_ready(READY_TIMEOUT)
             warnings = list(meta["warnings"])
-            zero = [0.0] * len(meta["armJoints"])
-            for label, pose in (("zero", zero), ("home", meta["homePose"])):
-                if pose is None:
-                    continue
+            # the start pose: home if there is one, otherwise all zeros
+            label, pose = ("home", meta["homePose"]) if meta["homePose"] else ("zero", [0.0] * len(meta["armJoints"]))
+            try:
                 contacts = self.bridge.self_collisions(pose)
-                if contacts:
-                    warnings.append(f"links touch at the {label} pose: {', '.join(contacts)} "
-                                    "(add them to allowedCollisions only if that contact is harmless)")
+            except RequestError as exc:  # diagnostics only, never fatal
+                warnings.append(f"could not check collisions at the {label} pose: {exc}")
+                contacts = []
+            if contacts:
+                warnings.append(f"links touch at the {label} pose: {', '.join(contacts)} "
+                                "(arm links: add them to allowedCollisions only if that contact is harmless; "
+                                "scene objects: move the object or the mount)")
             self.bridge.set_status("idle:")
             self._set_model(status="ready", warnings=warnings, armJoints=meta["armJoints"],
-                            rootLink=meta["rootLink"], tcpLink=meta["tcpLink"], homePose=meta["homePose"],
+                            rootLink=meta["rootLink"], worldLink=meta.get("worldLink"), tcpLink=meta["tcpLink"], homePose=meta["homePose"],
                             loadedAt=time.time())
             print(f"[runtime] model {params.get('name')!r} ready", flush=True)
         except Exception as exc:  # noqa: BLE001 - reported to the user through /api/model
@@ -184,13 +189,21 @@ def extract(bundle: zipfile.ZipFile, target: Path) -> None:
 def make_handler(bridge: SimBridge, runtime: Runtime):
     class Handler(BaseHTTPRequestHandler):
         server_version = "armops-sim-runtime/1.0"
-        # Keep-alive like web_console: with HTTP/1.0 the server closes every connection,
+        # Keep-alive: with HTTP/1.0 the server closes every connection,
         # and an HTTP client reusing pooled connections then hits a closed socket now and then.
         protocol_version = "HTTP/1.1"
 
         def do_GET(self):
+            if self.path.startswith("/api/samples/"):
+                try:
+                    self._reply_bytes(HTTPStatus.OK, samples.package_zip(self.path.rsplit("/", 1)[1]), "application/zip")
+                except RequestError as exc:
+                    self._reply(exc.status, {"ok": False, "error": str(exc)})
+                except Exception as exc:  # noqa: BLE001
+                    self._reply(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": f"sample failed: {exc}"})
+                return
             routes = {"/api/state": bridge.state, "/api/model": runtime.model_status,
-                      "/healthz": lambda: {"ok": True}}
+                      "/api/samples": samples.available, "/healthz": lambda: {"ok": True}}
             self._dispatch(routes.get(self.path))
 
         def do_POST(self):
@@ -222,9 +235,11 @@ def make_handler(bridge: SimBridge, runtime: Runtime):
                 self._reply(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": f"internal error: {exc}"})
 
         def _reply(self, status, payload):
-            data = json.dumps(payload, ensure_ascii=False).encode()
+            self._reply_bytes(status, json.dumps(payload, ensure_ascii=False).encode(), "application/json; charset=utf-8")
+
+        def _reply_bytes(self, status, data: bytes, content_type: str):
             self.send_response(status)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)

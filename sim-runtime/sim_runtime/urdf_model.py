@@ -6,7 +6,11 @@ module turns that into the URDF that MoveIt and ros2_control will run:
 
 * mesh paths become file:// URLs into the extracted model directory,
 * vendor <ros2_control> blocks are replaced by mock hardware,
-* a TCP link and static scene geometry (floor, obstacles) are added as fixed links.
+* a world link becomes the new root: the arm hangs below it at the scene's
+  mount pose, and the scene (floor, boxes, cylinders, spheres, meshes) is
+  attached to it with fixed joints. Poses typed by the user and the TCP
+  reported back are in this world (scene) frame, so the same program can be
+  tried on different arms placed in the same scene.
 """
 
 from __future__ import annotations
@@ -17,7 +21,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 TCP_LINK = "armops_tcp"
+WORLD_LINK = "armops_world"
 FLOOR_LINK = "armops_floor"
+SCENE_PREFIX = "armops_scene_"
+SHAPES = {"box": 3, "cylinder": 2, "sphere": 1, "mesh": 0}  # shape -> number of size values
 MOVABLE_TYPES = {"revolute", "continuous", "prismatic"}
 
 
@@ -220,44 +227,98 @@ def build_sim_urdf(xml_text: str, model_dir: Path, params: dict, arm_joint_names
     ET.SubElement(tcp_joint, "child", link=TCP_LINK)
     ET.SubElement(tcp_joint, "origin", xyz=_vec(xyz), rpy=_vec(rpy))
 
-    # 4. static scene geometry as fixed links on the root: collides with moving links,
-    #    and is automatically "Rigid" (never checked) against the base.
+    # 4. world root: arm at the mount pose, scene geometry as fixed links. Everything
+    #    rigidly attached to the world is "Rigid" against the arm base (never checked)
+    #    but collides with the moving links.
     base = model.root_link()
-    for box in scene_boxes(params):
-        _add_box_link(root, base, box["name"], box["size"], box["position"])
+    scene = scene_of(params)
+    ET.SubElement(root, "link", name=WORLD_LINK)
+    mount_xyz, mount_rpy = _split6(scene.get("mount"), "scene mount")  # None -> origin
+    mount = ET.SubElement(root, "joint", name=f"{WORLD_LINK}_to_{base}", type="fixed")
+    ET.SubElement(mount, "parent", link=WORLD_LINK)
+    ET.SubElement(mount, "child", link=base)
+    ET.SubElement(mount, "origin", xyz=_vec(mount_xyz), rpy=_vec(mount_rpy))
+    for item in scene_objects(scene, model_dir):
+        _add_scene_link(root, item)
     return ET.tostring(root, encoding="unicode")
 
 
-def scene_boxes(params: dict) -> list[dict]:
-    boxes = []
-    if params.get("floor", True):
-        # top surface 1 mm below z = 0 of the root link
-        boxes.append({"name": FLOOR_LINK, "size": [3.0, 3.0, 0.02], "position": [0.0, 0.0, -0.011]})
-    for i, obstacle in enumerate(params.get("obstacles") or []):
-        boxes.append({
-            "name": f"armops_obstacle_{i}",
-            "size": [float(v) for v in obstacle["size"]],
-            "position": [float(v) for v in obstacle["position"]],
-        })
-    return boxes
+def scene_of(params: dict) -> dict:
+    """The scene from the parameters; older bundles had floor/obstacles on the model."""
+    if isinstance(params.get("scene"), dict):
+        return params["scene"]
+    return {
+        "floor": params.get("floor", True),
+        "objects": [{"name": o.get("name") or f"obstacle {i + 1}", "shape": "box", "size": o["size"],
+                     "position": o["position"]} for i, o in enumerate(params.get("obstacles") or [])],
+    }
 
 
-def _add_box_link(root, parent: str, name: str, size, position) -> None:
-    link = ET.SubElement(root, "link", name=name)
-    collision = ET.SubElement(link, "collision")
-    ET.SubElement(collision, "origin", xyz="0 0 0", rpy="0 0 0")
-    geometry = ET.SubElement(collision, "geometry")
-    ET.SubElement(geometry, "box", size=_vec(size))
-    joint = ET.SubElement(root, "joint", name=f"{name}_joint", type="fixed")
-    ET.SubElement(joint, "parent", link=parent)
-    ET.SubElement(joint, "child", link=name)
-    ET.SubElement(joint, "origin", xyz=_vec(position), rpy="0 0 0")
+def scene_objects(scene: dict, model_dir: Path) -> list[dict]:
+    """Validated scene geometry, in the world frame, ready to become URDF links."""
+    items = []
+    if scene.get("floor", True):
+        # top surface 1 mm below z = 0 of the world
+        items.append({"link": FLOOR_LINK, "shape": "box", "size": [4.0, 4.0, 0.02],
+                      "position": [0.0, 0.0, -0.011], "rpy": [0.0, 0.0, 0.0]})
+    for i, obj in enumerate(scene.get("objects") or []):
+        label = obj.get("name") or f"object {i + 1}"
+        shape = obj.get("shape") or "box"
+        if shape not in SHAPES:
+            raise UrdfError(f"scene object {label!r}: shape must be one of {', '.join(SHAPES)}")
+        item = {"link": f"{SCENE_PREFIX}{i}", "label": label, "shape": shape,
+                "position": _floats(obj.get("position") or [0, 0, 0], 3, label, "position"),
+                "rpy": _floats(obj.get("rpy") or [0, 0, 0], 3, label, "rpy")}
+        if shape == "mesh":
+            relative = str(obj.get("mesh") or "")
+            path = (model_dir / relative).resolve()
+            if not relative or not path.is_relative_to(model_dir.resolve()) or not path.is_file():
+                raise UrdfError(f"scene object {label!r}: mesh file {relative!r} is missing")
+            item["uri"] = path.as_uri()
+            item["scale"] = _floats(obj.get("scale") or [1, 1, 1], 3, label, "scale")
+        else:
+            item["size"] = _floats(obj.get("size"), SHAPES[shape], label, "size")
+            if any(v <= 0 for v in item["size"]):
+                raise UrdfError(f"scene object {label!r}: size must be positive")
+        items.append(item)
+    return items
 
 
-def _split6(values) -> tuple[list[float], list[float]]:
+def _add_scene_link(root, item: dict) -> None:
+    link = ET.SubElement(root, "link", name=item["link"])
+    for tag in ("visual", "collision"):
+        element = ET.SubElement(link, tag)
+        ET.SubElement(element, "origin", xyz="0 0 0", rpy="0 0 0")
+        geometry = ET.SubElement(element, "geometry")
+        shape, size = item["shape"], item.get("size")
+        if shape == "box":
+            ET.SubElement(geometry, "box", size=_vec(size))
+        elif shape == "cylinder":
+            ET.SubElement(geometry, "cylinder", radius=repr(size[0]), length=repr(size[1]))
+        elif shape == "sphere":
+            ET.SubElement(geometry, "sphere", radius=repr(size[0]))
+        else:
+            ET.SubElement(geometry, "mesh", filename=item["uri"], scale=_vec(item["scale"]))
+    joint = ET.SubElement(root, "joint", name=f"{item['link']}_joint", type="fixed")
+    ET.SubElement(joint, "parent", link=WORLD_LINK)
+    ET.SubElement(joint, "child", link=item["link"])
+    ET.SubElement(joint, "origin", xyz=_vec(item["position"]), rpy=_vec(item["rpy"]))
+
+
+def _floats(values, count: int, label: str, what: str) -> list[float]:
+    try:
+        result = [float(v) for v in values]
+    except (TypeError, ValueError) as exc:
+        raise UrdfError(f"scene object {label!r}: {what} must be numbers") from exc
+    if len(result) != count:
+        raise UrdfError(f"scene object {label!r}: {what} needs {count} values")
+    return result
+
+
+def _split6(values, what: str = "tcpOffset") -> tuple[list[float], list[float]]:
     values = list(values or [0, 0, 0, 0, 0, 0])
     if len(values) != 6:
-        raise UrdfError("tcpOffset must have 6 values: x y z roll pitch yaw")
+        raise UrdfError(f"{what} must have 6 values: x y z roll pitch yaw")
     return [float(v) for v in values[:3]], [float(v) for v in values[3:]]
 
 

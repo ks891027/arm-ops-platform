@@ -1,7 +1,8 @@
 """HTTP <-> ROS 2 bridge of the simulation runtime.
 
-Speaks the same JSON API as arm_interface's web_console (so the Arm Ops
-backend drives a simulated arm exactly like a real one), plus extensions:
+The JSON API the Arm Ops backend drives a simulated arm with. Its core
+(state / plan / execute / arm_control) follows the common "plan a preview,
+then execute exactly that trajectory" pattern of robot web consoles:
 
     GET  /api/state         joints, arm_status, tcp pose, current motion, model status, io
     POST /api/plan          {"type": "joint"|"pose"|"relative", "motion": "PTP"|"LIN"|"FREE", ...}
@@ -10,6 +11,7 @@ backend drives a simulated arm exactly like a real one), plus extensions:
     POST /api/io            {"pin": "tool", "state": 0|1}
     POST /api/model         body = model bundle zip -> loads a new robot (202)
     GET  /api/model         load status, warnings, frames
+    GET  /api/samples       open-source sample arms (samples.py)
 
 Planning uses MoveIt's /plan_kinematic_path (Pilz PTP/LIN or OMPL), execution
 /execute_trajectory, both on the mock-hardware stack started by runtime.py.
@@ -31,6 +33,7 @@ from moveit_msgs.action import ExecuteTrajectory
 from moveit_msgs.msg import Constraints, JointConstraint, MoveItErrorCodes
 from moveit_msgs.srv import GetMotionPlan, GetPositionIK, GetStateValidity
 from rclpy.action import ActionClient
+from rclpy.executors import SingleThreadedExecutor
 from rclpy.node import Node
 from sensor_msgs.msg import JointState
 from tf2_ros import Buffer, TransformListener
@@ -71,7 +74,15 @@ class SimBridge(Node):
         self.plan_client = self.create_client(GetMotionPlan, "/plan_kinematic_path")
         self.validity_client = self.create_client(GetStateValidity, "/check_state_validity")
         self.ik_client = self.create_client(GetPositionIK, "/compute_ik")
-        self.execute_client = ActionClient(self, ExecuteTrajectory, "/execute_trajectory")
+        # The action client lives on its own node + single-threaded executor, and goals and
+        # cancels are sent from that executor's thread. rclpy's ActionClient (Humble) is not
+        # thread-safe: sending from another thread while the executor processes responses can
+        # drop the goal response, and the motion then never reports finished.
+        self.action_node = rclpy.create_node("armops_sim_bridge_actions")
+        self.execute_client = ActionClient(self.action_node, ExecuteTrajectory, "/execute_trajectory")
+        self.action_executor = SingleThreadedExecutor()
+        self.action_executor.add_node(self.action_node)
+        threading.Thread(target=self.action_executor.spin, daemon=True, name="action-client").start()
 
     # ------------------------------------------------------------- lifecycle
 
@@ -132,7 +143,7 @@ class SimBridge(Node):
         if not meta:
             return None
         try:
-            t = self.tf_buffer.lookup_transform(meta["rootLink"], meta["tcpLink"], rclpy.time.Time())
+            t = self.tf_buffer.lookup_transform(frame_of(meta), meta["tcpLink"], rclpy.time.Time())
         except Exception:  # noqa: BLE001 - TF not ready yet
             return None
         p, q = t.transform.translation, t.transform.rotation
@@ -194,7 +205,14 @@ class SimBridge(Node):
         response = self._call(self.plan_client, request, timeout=15.0)
         code = response.motion_plan_response.error_code.val
         if code != MoveItErrorCodes.SUCCESS:
-            raise RequestError(HTTPStatus.UNPROCESSABLE_ENTITY, plan_error_message(code, motion, kind))
+            message = plan_error_message(code, motion, kind)
+            try:
+                contacts = self.self_collisions(start)
+            except RequestError:
+                contacts = []
+            if contacts:
+                message = f"The arm is in collision where it stands now ({', '.join(contacts)}); move it free first"
+            raise RequestError(HTTPStatus.UNPROCESSABLE_ENTITY, message)
         trajectory = response.motion_plan_response.trajectory
         points = trajectory.joint_trajectory.points
         duration = points[-1].time_from_start.sec + points[-1].time_from_start.nanosec * 1e-9 if points else 0.0
@@ -219,7 +237,7 @@ class SimBridge(Node):
                 dxyz = [float(v) for v in offset.get("xyz", [0, 0, 0])]
                 drpy = [float(v) for v in offset.get("rpy", [0, 0, 0])]
                 xyz = [c + d for c, d in zip(current["xyz"], dxyz)]
-                # rotation offset applied in the base frame: q = dq * q_current
+                # rotation offset applied in the world frame: q = dq * q_current
                 q = quat_multiply(rpy_to_quat(drpy), rpy_to_quat(current["rpy"]))
                 rpy = list(quat_to_rpy(q))
         except (KeyError, TypeError, ValueError) as exc:
@@ -237,7 +255,7 @@ class SimBridge(Node):
         ik.robot_state.is_diff = True          # seed = current state -> nearest solution, no flips
         ik.timeout = Duration(sec=0, nanosec=500_000_000)
         target = PoseStamped()
-        target.header.frame_id = meta["rootLink"]
+        target.header.frame_id = frame_of(meta)
         target.pose.position.x, target.pose.position.y, target.pose.position.z = xyz
         q = rpy_to_quat(rpy)
         target.pose.orientation.x, target.pose.orientation.y, target.pose.orientation.z, target.pose.orientation.w = q
@@ -271,8 +289,12 @@ class SimBridge(Node):
             self.status = f"executing:{preview['motion']}"
 
         goal = ExecuteTrajectory.Goal(trajectory=preview["trajectory"])
-        future = self.execute_client.send_goal_async(goal)
-        future.add_done_callback(lambda f: self._on_goal_response(f, motion_id, preview["motion"]))
+
+        def send():
+            future = self.execute_client.send_goal_async(goal)
+            future.add_done_callback(lambda f: self._on_goal_response(f, motion_id, preview["motion"]))
+
+        self.action_executor.create_task(send)
         return {"ok": True, "motion_id": motion_id}
 
     def _on_goal_response(self, future, motion_id: int, motion: str) -> None:
@@ -322,7 +344,7 @@ class SimBridge(Node):
             else:
                 raise RequestError(HTTPStatus.BAD_REQUEST, "supported: state cancel|stop, action clear")
         if handle is not None:
-            handle.cancel_goal_async()
+            self.action_executor.create_task(handle.cancel_goal_async)
         return {"ok": True}
 
     def set_io(self, body: dict) -> dict:
@@ -344,9 +366,12 @@ class SimBridge(Node):
         request = GetStateValidity.Request(group_name=meta["group"])
         request.robot_state.joint_state.name = meta["armJoints"]
         request.robot_state.joint_state.position = [float(v) for v in positions]
-        response = self._call(self.validity_client, request, timeout=5.0)
-        pairs = sorted({" <-> ".join(sorted((c.contact_body_1, c.contact_body_2))) for c in response.contacts})
-        return pairs
+        # the first check loads every collision mesh: allow time for detailed arms
+        response = self._call(self.validity_client, request, timeout=30.0)
+        labels = meta.get("linkLabels") or {}
+        named = lambda link: labels.get(link, link)  # noqa: E731
+        return sorted({" <-> ".join(sorted((named(c.contact_body_1), named(c.contact_body_2))))
+                       for c in response.contacts})
 
     # ------------------------------------------------------------- helpers
 
@@ -369,6 +394,11 @@ class SimBridge(Node):
 
 
 # ------------------------------------------------------------------ pure helpers
+
+def frame_of(meta: dict) -> str:
+    """Poses are in the world (scene) frame; bundles without a world use the URDF root."""
+    return meta.get("worldLink") or meta["rootLink"]
+
 
 def speed_scaling(body: dict) -> float:
     if "velocity" in body:

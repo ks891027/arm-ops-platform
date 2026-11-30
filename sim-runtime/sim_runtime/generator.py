@@ -4,7 +4,7 @@ without a GUI so it can run automatically on upload.
 
 Output (written to one directory, read by launch_stack.py):
 
-    sim.urdf               URDF + mock hardware + TCP link + floor/obstacles
+    sim.urdf               URDF + mock hardware + TCP link + world root + scene
     sim.srdf               planning group "arm", home state, disabled collisions
     kinematics.yaml        KDL for the arm group
     joint_limits.yaml      velocity/acceleration limits (+ Pilz cartesian limits)
@@ -23,7 +23,8 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
 
-from .urdf_model import TCP_LINK, UrdfError, UrdfModel, build_sim_urdf, clamp_to_limits
+from .urdf_model import (FLOOR_LINK, TCP_LINK, WORLD_LINK, UrdfError, UrdfModel, build_sim_urdf, clamp_to_limits,
+                         scene_objects, scene_of)
 
 GROUP = "arm"
 CONTROLLER = "arm_controller"
@@ -47,11 +48,6 @@ def generate(urdf_text: str, model_dir: Path, params: dict, out_dir: Path) -> Ge
     base = params.get("baseLink") or model.root_link()
     tip = params.get("tipLink") or model.guess_tip(base)
     params = {**params, "baseLink": base, "tipLink": tip}
-    if base != model.root_link():
-        # MoveIt plans in the URDF root frame; a base below the root still works,
-        # but poses typed by the user are then relative to the root.
-        warnings.append(f"baseLink {base!r} is not the URDF root {model.root_link()!r}; poses use the root frame")
-
     arm = model.arm_joints(base, tip)
     for joint in model.joints.values():
         if joint.mimic:
@@ -108,7 +104,11 @@ def generate(urdf_text: str, model_dir: Path, params: dict, out_dir: Path) -> Ge
         "group": GROUP,
         "controller": CONTROLLER,
         "baseLink": base,
-        "rootLink": sim_model.root_link(),
+        "rootLink": model.root_link(),
+        "worldLink": WORLD_LINK,
+        # link name -> what the user called it, to make collision reports readable
+        "linkLabels": {FLOOR_LINK: "floor", **{i["link"]: i["label"] for i in scene_objects(scene_of(params), model_dir)
+                                                if "label" in i}},
         "tipLink": tip,
         "tcpLink": TCP_LINK,
         "armJoints": [j.name for j in arm],
