@@ -13,8 +13,8 @@ import java.util.Date;
 import java.util.Optional;
 
 /**
- * Access tokens only. (The store project shows the refresh-token cookie flow;
- * adding it here is a TODO.)
+ * Access tokens only; refresh tokens (HttpOnly cookie, rotation) are not
+ * implemented yet.
  */
 @Service
 public class JwtService {

@@ -2,7 +2,7 @@ package com.yang.armops.gateway;
 
 /**
  * Port to one robot arm. The rest of the backend (missions, telemetry) only
- * knows this interface, the same way the store only knows PaymentGateway.
+ * knows this interface, never the transport behind it.
  *
  * <p>Implementation: {@link SimRuntimeGateway}, HTTP to a simulation runtime.
  * Tests use an in-memory fake; another arm backend (a real controller, a

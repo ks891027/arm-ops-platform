@@ -1,12 +1,12 @@
 # 後端架構
 
-這份文件說明後端怎麼管理模擬器、讀手臂狀態、執行任務、處理錯誤。
-程式碼位置以 `backend/src/main/java/com/yang/armops/` 為根目錄。模擬器本身見 [simulation.md](simulation.md)。
+本文件說明後端如何管理模擬器、取得手臂狀態、執行任務與處理錯誤。
+程式碼路徑以 `backend/src/main/java/com/yang/armops/` 為根目錄；模擬器本身請見 [simulation.md](simulation.md)。
 
-## 1. 整體架構
+## 1. 系統架構
 
 ```
- 瀏覽器 (React)                                          sim-runtime 容器（模擬器池）
+ 瀏覽器 (React)                                          sim-runtime 容器（模擬器）
  ┌──────────────┐ REST /api/**   ┌───────────────────┐  HTTP JSON  ┌───────────────────────────┐
  │ 手臂 / 場景   │ ─────────────▶ │ Spring Boot       │ ──────────▶ │ bridge.py  :8090          │
  │ 任務 / 積木   │                │ SimulationService │             │  │ /plan_kinematic_path    │
@@ -18,134 +18,139 @@
                                MariaDB   MinIO  Prometheus
 ```
 
-瀏覽器**從不直接連模擬器**，所有讀寫都經過後端：
-- **權限與稽核只做一次**：RBAC 和稽核日誌在後端，模擬器本身沒有登入驗證（只在內部網路）。
-- **模擬器負載固定**：不論開了幾個瀏覽器，每個模擬器只被後端一個 poller 讀取。
-- **模擬器重啟不影響資料**：手臂、場景、任務、紀錄都在 MariaDB / MinIO。
+瀏覽器不直接存取模擬器，所有讀寫均經由後端，理由如下：
+
+- **權限與稽核集中處理**：RBAC 與稽核日誌只在後端實作；模擬器本身不提供身分驗證。
+- **模擬器負載固定**：無論連線的瀏覽器數量多寡，每個模擬器僅由後端的一個輪詢程序讀取。
+- **資料與模擬器解耦**：手臂、場景、任務與紀錄保存在 MariaDB 與 MinIO，模擬器重啟不影響資料。
 
 ## 2. 資料模型
 
-| 資料 | 表 | 說明 |
+| 資料 | 資料表 | 說明 |
 |---|---|---|
-| 手臂（機型） | `robot_models` | 上傳的 URDF（mesh 在 MinIO）、模擬參數 |
-| 模擬器實例 | `robots` | 每個機型一列；`base_url` 只有在模擬中才有值（佔用哪個模擬器）、`scene_id` 是載入的場景 |
-| 場景 | `scenes` | 安裝位置、地板、物件（JSON），mesh 檔在 MinIO |
-| 姿態 | `poses` | 所有手臂共用：關節角（任意軸數）＋工具位置（世界座標）＋來源手臂 |
-| 任務 | `missions` / `mission_steps` | 積木程式（AST + Blockly workspace）或簡易任務（姿態清單） |
-| 執行 | `mission_runs` / `run_logs` | 一次執行；記錄場景、所屬比較 |
-| 多手臂比較 | `comparisons` | 一個任務、一個場景、多支手臂的結果（JSON） |
+| 手臂（機型） | `robot_models` | 正規化後的 URDF、結構、模擬參數；原始檔存於 MinIO |
+| 模擬器實例 | `robots` | 每個機型一筆；`base_url` 為目前佔用的模擬器（未模擬時為 NULL），`scene_id` 為載入的場景 |
+| 場景 | `scenes` | 安裝位置、地板、物件（JSON）；模型檔存於 MinIO |
+| 姿態 | `poses` | 所有手臂共用：關節角（任意軸數）、工具位置（場景座標）、來源手臂 |
+| 任務 | `missions`、`mission_steps` | 積木程式（AST 與 Blockly workspace）或姿態序列 |
+| 執行紀錄 | `mission_runs`、`run_logs` | 每次執行的狀態、場景、所屬比較與輸出訊息 |
+| 多手臂比較 | `comparisons` | 任務、場景與各手臂的結果（JSON） |
 
-## 3. RobotGateway：和模擬器溝通的唯一出口
+資料庫結構以 Flyway 管理（`src/main/resources/db/migration/`）。
+
+## 3. 模擬器通訊介面（`gateway/`）
 
 ```java
 public interface RobotGateway {
-    RobotSnapshot fetchState(RobotEndpoint robot);                    // 讀狀態
+    RobotSnapshot fetchState(RobotEndpoint robot);                    // 讀取狀態
     MoveHandle startMove(RobotEndpoint robot, MotionCommand command);  // 規劃並開始移動，立即返回
-    void cancel(RobotEndpoint robot);                                  // 停止目前動作（不 latch）
-    void setIo(RobotEndpoint robot, String pin, int state);            // 數位輸出（模擬夾爪）
-    void loadModel(RobotEndpoint robot, byte[] bundleZip);             // 換手臂 / 場景
+    void cancel(RobotEndpoint robot);                                  // 停止目前動作（不鎖定）
+    void setIo(RobotEndpoint robot, String pin, int state);            // 數位輸出（夾爪）
+    void loadModel(RobotEndpoint robot, byte[] bundleZip);             // 載入手臂與場景
     JsonNode samples(RobotEndpoint runtime);                           // 開源手臂清單
 }
 ```
 
-實作是 `gateway/SimRuntimeGateway.java`（HTTP JSON），測試用記憶體裡的 `FakeRobotGateway`。
-和 store 專案的 `PaymentGateway` 同一個模式：之後要接別的模擬器或真的控制器，只要再寫一個實作。
+正式實作為 `SimRuntimeGateway`（HTTP JSON），測試使用記憶體內的 `FakeRobotGateway`。
+所有模擬器通訊均經由此介面，若日後需支援其他模擬器或控制器，只需新增實作。
 
 錯誤分類：
 
-| 狀況 | 後端轉成 | 意義 |
+| 情況 | 轉換為 | 意義 |
 |---|---|---|
-| 4xx（409 忙碌、422 搆不到 / 會撞） | `RobotCommandRejectedException` | 模擬器**有回應但拒絕**，訊息原樣給使用者 |
-| 5xx、逾時、連不上 | `RobotUnreachableException` | 不知道發生什麼事 |
+| 4xx（409 忙碌、422 無法到達或碰撞） | `RobotCommandRejectedException` | 模擬器拒絕指令，訊息直接回傳使用者 |
+| 5xx、逾時、無法連線 | `RobotUnreachableException` | 結果不確定 |
 
-讀狀態、規劃、IO、取消這類可以重做的請求，連線失敗會重試一次（keep-alive 連線可能已被對方關閉）；
-**`/api/execute` 永遠不重試**，否則同一個動作可能被執行兩次。
+可重複執行的請求（讀取狀態、規劃、IO、取消）在連線錯誤時重試一次，以處理已被對方關閉的 keep-alive 連線；
+`/api/execute` 不重試，以免同一動作被執行兩次。載入模型在模擬器啟動期間最多重試三次。
 
-## 4. 模擬器池（`models/SimulationService.java`）
+## 4. 模擬器排程（`models/SimulationService.java`）
 
-模擬器（sim-runtime 容器）數量有限（compose 預設 2 個），手臂數量不限：
+模擬器數量有限（docker compose 預設 2 個），手臂數量不限。`start(modelId, sceneId)` 的行為：
 
-1. 打開手臂頁按「啟動模擬」，或任務要在某支手臂上跑時，呼叫 `start(modelId, sceneId)`。
-2. 已經在跑、場景一樣 → 什麼都不做；場景不同 → 重新推送。
-3. 沒在跑 → 找**空的模擬器**；沒有空的，就把**最久沒用、而且沒有在執行任務**的手臂停掉，接手它的模擬器。
-4. 把「URDF + mesh + 參數 + 場景物件 + 場景 mesh」打包成 zip，`POST /api/model` 給模擬器。
+1. 該手臂已在模擬且場景相同：不做任何處理。
+2. 該手臂已在模擬但場景不同：重新載入；若手臂正在執行任務則拒絕。
+3. 該手臂未在模擬：優先使用閒置的模擬器；若無，則停止**最久未使用且沒有執行中任務**的手臂並接手其模擬器。
+4. 將 URDF、mesh、模擬參數、場景物件與場景模型打包為 zip，以 `POST /api/model` 載入模擬器。
 
-`start` 是 `synchronized`（後端只有一個 replica），避免兩個請求同時搶到同一個模擬器。
-模擬器重啟後會回報 `unloaded:`，poller 偵測到就自動重新推送（每支手臂 30 秒最多一次）。
+`start` 以 `synchronized` 序列化（後端為單一副本），避免兩個請求取得同一個模擬器。
+模擬器重啟後回報 `unloaded:`，輪詢程序偵測後自動重新載入（每支手臂每 30 秒至多一次）。
 
-## 5. 讀狀態：遙測（`telemetry/TelemetryPoller.java`）
+## 5. 狀態輪詢（`telemetry/TelemetryPoller.java`）
 
-每 500 ms 對每個模擬中的手臂呼叫 `fetchState`，然後：
+每 500 ms 對每個模擬中的手臂呼叫 `fetchState`：
 
-1. **狀態有變化才寫一筆 `robot_events`**（例如 `executing:lin → failed:cancelled`）。先寫資料庫，再更新記憶體。
-2. **更新記憶體裡的最新狀態**（`RobotStateRegistry`）：每秒變好幾次、只有最新的有意義，不寫資料庫。
-3. **推到 WebSocket** `/topic/robots/{id}`，前端的 3D 手臂即時跟著動。
+1. **狀態轉換時寫入 `robot_events`**（例如 `executing:lin → failed:cancelled`）。先寫入資料庫，再更新記憶體。
+2. **更新記憶體中的最新狀態**（`RobotStateRegistry`）。此資料更新頻繁且僅最新值有意義，因此不寫入資料庫。
+3. **推播至 WebSocket** `/topic/robots/{id}`，前端 3D 檢視即時更新。
 
-`arm_status` 的格式是 `state:detail`，由 `gateway/ArmStatus.java` 解析：`executing` / `loading` 算忙碌，
-`unloaded` 或 `failed:model_error` 代表沒有可用的模型。
+`arm_status` 格式為 `state:detail`，由 `gateway/ArmStatus.java` 解析：`executing`、`loading` 視為忙碌；
+`unloaded` 或 `failed:model_error` 表示沒有可用的模型。
 
-## 6. 執行任務（`missions/`）
+## 6. 任務執行（`missions/`）
 
-### 6.1 開始（`MissionRunService.start`）
+### 6.1 建立執行（`MissionRunService.start`）
 
-1. 檢查：手臂在模擬中、狀態新鮮（5 秒內）、不是忙碌或載入中、沒有其他執行中的 run。
-2. 寫入 `QUEUED` 的 run，`active_robot_id` = robot id。這欄有 unique index：
-   兩個人同時按執行，資料庫保證只有一個成功（MariaDB 沒有 partial index，但 unique index 允許多個 NULL）。
-3. **commit 之後**（`@TransactionalEventListener`）才把工作丟進執行緒池，避免讀到還沒 commit 的資料。
+1. 檢查：手臂正在模擬、狀態為 5 秒內的最新資料、非忙碌或載入中、沒有其他執行中的任務。
+2. 寫入 `QUEUED` 狀態的執行紀錄，並設定 `active_robot_id`。此欄位具 unique index，
+   兩個請求同時建立時由資料庫保證只有一個成功（MariaDB 不支援 partial index，但 unique index 允許多個 NULL）。
+3. 交易 commit 後（`@TransactionalEventListener`）才交由執行緒池執行，避免讀取到尚未 commit 的資料。
 
-### 6.2 執行（`MissionExecutor` + `programs/ProgramInterpreter`）
+### 6.2 執行流程（`MissionExecutor`、`programs/ProgramInterpreter`）
 
 ```
 QUEUED → RUNNING
-ProgramInterpreter 逐塊執行積木：
-    move*   → gateway.startMove → 等「這個 motion id」結束（finish / failed）
-    set_tool→ gateway.setIo
-    wait / log / 變數 / 迴圈 / 條件 → 在伺服器端計算
-SUCCEEDED / FAILED（記下失敗的積木 id）/ CANCELED → active_robot_id 清成 NULL
+ProgramInterpreter 依序執行積木：
+    move*    → gateway.startMove → 等待該 motion id 結束（finish / failed）
+    set_tool → gateway.setIo
+    wait / log / 變數 / 迴圈 / 條件 → 於伺服器端計算
+SUCCEEDED / FAILED（記錄失敗的積木 id）/ CANCELED → 清除 active_robot_id
 ```
 
-每個動作都有遞增的 motion id，後端等的是**這個** id 的結果，不會把上一個動作留下的 `finish:` 誤判成完成。
-和模擬器溝通時不持有 DB 交易；每次狀態更新是一個短交易。
+每個動作具有遞增的 motion id，後端僅以該 id 的結果判斷完成，不會將前一個動作的 `finish:` 狀態誤判為完成。
+與模擬器通訊期間不持有資料庫交易；每次狀態更新為獨立的短交易。
 
 ### 6.3 失敗與取消
 
-| 狀況 | 處理 |
+| 情況 | 處理方式 |
 |---|---|
-| 模擬器拒絕（搆不到、會撞、軸數不符） | 直接 FAILED，訊息與積木 id 給前端標在積木上，不用送 cancel |
-| 模擬器回報 `failed:*` | FAILED，**不**送 cancel（避免蓋掉原本的原因） |
-| 逾時、失聯（結果不確定） | 先送 cancel 再 FAILED |
-| 使用者取消 | 下一個檢查點送 `cancel`（不是會 latch 的 `stop`），標成 CANCELED |
-| 後端重啟 | 啟動時把 QUEUED / RUNNING 的 run 和比較標成 FAILED，釋放手臂 |
+| 模擬器拒絕（無法到達、碰撞、軸數不符） | 標記 FAILED，回傳訊息與積木 id；不需送出 cancel |
+| 模擬器回報 `failed:*` | 標記 FAILED；不送出 cancel，以保留原始原因 |
+| 逾時或連線中斷（結果不確定） | 先送出 cancel，再標記 FAILED |
+| 使用者取消 | 於下一個檢查點送出 `cancel`（非鎖定式的 `stop`），標記 CANCELED |
+| 後端重啟 | 啟動時將 QUEUED / RUNNING 的執行與比較標記為 FAILED 並釋放手臂 |
 
 ## 7. 多手臂比較（`comparisons/ComparisonService.java`）
 
-「這個任務、這個場景，哪些手臂做得到？」
+在同一場景中，依序以多支手臂執行同一任務並彙整結果：
 
 ```
-for 每支手臂:
-    SimulationService.start(手臂, 場景)      ← 可能接手別的閒置模擬器
-    等模擬器回報「這個模型 ready」，而且 poller 也看到它待命
+對每支手臂：
+    SimulationService.start(手臂, 場景)      ← 必要時接手閒置的模擬器
+    等待模擬器回報該模型已就緒，且輪詢程序確認手臂待命
     MissionRunService.start(任務, 手臂, comparisonId)
-    等 run 結束，記下：結果、訊息、失敗的積木、動作數、秒數
+    等待執行結束，記錄結果、訊息、失敗積木、動作數與耗時
 ```
 
-- 手臂**依序**執行，所以只需要一個空的模擬器；多個比較在單一 worker 執行緒排隊。
-- worker 執行緒帶著發起者的 SecurityContext（`DelegatingSecurityContextRunnable`），稽核日誌和 run 的「誰發起」都正確。
-- 進度存在 `comparisons.results`（JSON），前端每 0.8 秒輪詢；每支手臂的 run 本身仍透過 `/topic/runs` 即時推送。
+- 手臂依序執行，因此只需要一個可用的模擬器；多個比較由單一工作執行緒依序處理。
+- 工作執行緒沿用發起者的 SecurityContext（`DelegatingSecurityContextRunnable`），稽核日誌與執行紀錄的發起者正確。
+- 進度保存於 `comparisons.results`（JSON），前端輪詢取得；各手臂的執行狀態另透過 `/topic/runs` 即時推播。
 
-## 8. 安全邊界
+## 8. 安全性
 
-- **RBAC**：VIEWER < OPERATOR < ADMIN（`SecurityConfig#roleHierarchy`）。看資料 VIEWER；移動手臂、改參數、執行任務 OPERATOR；刪除手臂 ADMIN。
-- **WebSocket 只能訂閱、不能發送**：`WebSocketAuthInterceptor` 擋掉客戶端的 STOMP `SEND`，避免有人推假的手臂狀態。
-- **不信任前端**：積木程式在後端重新解析與驗證（節點數、深度、型別），直譯時有步數、動作數、等待時間上限。
-- **上傳檔案**：zip slip、zip bomb、XXE、mesh 路徑跳脫、檔名白名單都有檢查（`ModelPackageReader`、`UrdfParser`、`SceneService`）。
-- **模擬器在內部網路**：沒有登入驗證，compose / k8s 只讓後端連得到；模擬器的 DDS 流量限制在容器內（`ROS_LOCALHOST_ONLY=1`）。
+- **角色權限**：VIEWER < OPERATOR < ADMIN（`SecurityConfig#roleHierarchy`）。查詢為 VIEWER；移動手臂、修改參數、執行任務為 OPERATOR；刪除手臂為 ADMIN。
+- **WebSocket 僅允許訂閱**：`WebSocketAuthInterceptor` 拒絕客戶端的 STOMP `SEND`，防止偽造手臂狀態。
+- **伺服器端驗證**：積木程式於後端重新解析與驗證（節點數、深度、型別），直譯時限制步數、動作數與等待時間。
+- **上傳檔案**：檢查 zip slip、zip bomb、XXE、mesh 路徑跳脫與檔名格式（`ModelPackageReader`、`UrdfParser`、`SceneService`）。
+- **模擬器存取**：模擬器不提供身分驗證，正式部署時應僅允許後端存取。docker compose 為方便開發將其對應至主機的 8093、8094 埠，部署於共用網路時應移除。
+  模擬器的 DDS 流量限制在容器內（`ROS_LOCALHOST_ONLY=1`），不影響同網段的其他 ROS 2 系統。
+- **認證權杖**：目前僅使用 access token，存放於瀏覽器 localStorage。
 
-## 9. 限制與下一步
+## 9. 限制與後續規劃
 
-| 限制 | 原因 | 怎麼改 |
+| 限制 | 原因 | 改善方向 |
 |---|---|---|
-| backend 只能一個 replica | 即時狀態在記憶體、executor 與比較 worker 在本機執行緒、STOMP 用 simple broker | registry 改放 Redis；run 執行權用 DB lock；STOMP 接 RabbitMQ relay |
-| 每個模擬器同時一支手臂 | 一個 move_group 一個機器人 | 多開幾個 sim-runtime（`SIM_RUNTIMES`），或 k8s 依需求擴充 |
-| 比較是依序執行 | 簡單、只需要一個空模擬器 | 依空閒模擬器數平行執行 |
-| 只有 access token | 骨架範圍 | 照 store 專案加 refresh token（HttpOnly cookie） |
+| 後端僅支援單一副本 | 即時狀態存於記憶體、執行緒在單一行程內、STOMP 使用 simple broker | 即時狀態改存 Redis；以資料庫鎖分配執行權；STOMP 改用 RabbitMQ relay |
+| 每個模擬器同時模擬一支手臂 | 一個 move_group 對應一個機器人 | 增加模擬器（`SIM_RUNTIMES`），或於 Kubernetes 依需求擴充 |
+| 多手臂比較依序執行 | 只需一個可用模擬器 | 依閒置模擬器數量平行執行 |
+| 僅有 access token | 尚未實作權杖更新 | 加入 refresh token（HttpOnly cookie）與輪替機制 |

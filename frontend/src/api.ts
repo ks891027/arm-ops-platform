@@ -84,8 +84,8 @@ export interface Page<T> { content: T[]; page: { size: number; number: number; t
 const TOKEN_KEY = "armops.token";
 
 // The token lives in localStorage so a page reload keeps you logged in.
-// Trade-off: readable by any script on the page (XSS). An HttpOnly cookie
-// (like the store project's refresh token) is the stricter alternative.
+// Trade-off: readable by any script on the page (XSS). A refresh token in an
+// HttpOnly cookie is the stricter alternative.
 export const tokenStore = {
   get(): string | null {
     try { return localStorage.getItem(TOKEN_KEY); } catch { return null; }
