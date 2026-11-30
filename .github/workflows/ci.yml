@@ -1,9 +1,21 @@
 name: CI
 
+# CI: every pull request and every push to main must pass tests and build the images.
+# Releases (CD) are in release.yml.
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+  workflow_call:      # release.yml runs the same checks before publishing
+
+# a newer push to the same branch / PR cancels the run that is still going
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
 
 jobs:
   backend:
@@ -52,7 +64,11 @@ jobs:
     needs: [backend, frontend, sim-runtime]
     steps:
       - uses: actions/checkout@v4
+      # docker-compose.yml requires the variables of .env (never committed): use the
+      # example values plus a throwaway JWT secret, only to build the images
+      - name: Throwaway .env for the build
+        run: |
+          cp .env.example .env
+          sed -i "s|^JWT_SECRET=.*|JWT_SECRET=$(openssl rand -base64 48)|" .env
       - name: Build all images
         run: docker compose build
-      # Next step when you have a registry (Docker Hub / GHCR):
-      # docker/login-action + docker/build-push-action, tagged with ${{ github.sha }}
