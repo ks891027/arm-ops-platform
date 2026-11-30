@@ -38,20 +38,13 @@ from rclpy.node import Node
 from sensor_msgs.msg import JointState
 from tf2_ros import Buffer, TransformListener
 
+from .errors import RequestError  # noqa: F401 - re-exported for runtime.py
 from .geometry import quat_multiply, quat_to_rpy, rpy_to_quat
 
 SPEEDS = {"low": 0.1, "high": 0.3}
 PREVIEW_TIMEOUT = 60.0
 START_TOLERANCE = 0.02  # rad: the arm must still be where the preview started
 ERROR_NAMES = {v: k.lower() for k, v in vars(MoveItErrorCodes).items() if isinstance(v, int) and k.isupper()}
-
-
-class RequestError(Exception):
-    """Turned into {"ok": false, "error": ...} with the given HTTP status."""
-
-    def __init__(self, status: HTTPStatus, message: str):
-        super().__init__(message)
-        self.status = status
 
 
 class SimBridge(Node):

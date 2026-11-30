@@ -21,7 +21,7 @@ import zipfile
 from http import HTTPStatus
 from pathlib import Path
 
-from .bridge import RequestError
+from .errors import RequestError
 
 HERE = Path(__file__).resolve().parent
 DEG = 3.141592653589793 / 180
