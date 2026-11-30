@@ -20,9 +20,9 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
- * In-memory arm for integration tests: behaves like web_console (status flips
- * to executing shortly after the command, then finish/failed), or like the
- * simulation runtime when {@code reportMotionIds} is set. Knobs make the next
+ * In-memory arm for integration tests: status flips to executing shortly after
+ * the command, then finish/failed; like the simulation runtime once a model is
+ * loaded ({@code reportMotionIds}). Knobs make the next
  * move fail, move slowly, go offline, or refuse poses beyond 3 rad / 1 m.
  */
 public class FakeRobotGateway implements RobotGateway {
@@ -136,7 +136,65 @@ public class FakeRobotGateway implements RobotGateway {
 
     @Override
     public JsonNode modelStatus(RobotEndpoint robot) {
-        return JsonNodeFactory.instance.objectNode().put("status", "ready");
+        var status = JsonNodeFactory.instance.objectNode().put("status", "ready");
+        var bundle = arm(robot.baseUrl()).loadedBundle;
+        if (bundle != null) {
+            try (var zip = new java.util.zip.ZipInputStream(new java.io.ByteArrayInputStream(bundle))) {
+                for (var entry = zip.getNextEntry(); entry != null; entry = zip.getNextEntry()) {
+                    if (entry.getName().equals("armops-model.json")) {
+                        var params = new com.fasterxml.jackson.databind.ObjectMapper().readTree(zip.readAllBytes());
+                        status.put("modelId", params.path("modelId").asLong());
+                    }
+                }
+            } catch (java.io.IOException ex) {
+                throw new IllegalStateException(ex);
+            }
+        }
+        return status;
+    }
+
+    /** Bundle the arm at baseUrl loaded last: armops-model.json parsed, plus the file names. */
+    public Map<String, Object> loadedBundle(String baseUrl) {
+        var result = new java.util.LinkedHashMap<String, Object>();
+        var files = new ArrayList<String>();
+        try (var zip = new java.util.zip.ZipInputStream(new java.io.ByteArrayInputStream(arm(baseUrl).loadedBundle))) {
+            for (var entry = zip.getNextEntry(); entry != null; entry = zip.getNextEntry()) {
+                files.add(entry.getName());
+                if (entry.getName().equals("armops-model.json")) {
+                    result.put("params", new com.fasterxml.jackson.databind.ObjectMapper().readTree(zip.readAllBytes()));
+                }
+            }
+        } catch (java.io.IOException ex) {
+            throw new IllegalStateException(ex);
+        }
+        result.put("files", files);
+        return result;
+    }
+
+    @Override
+    public JsonNode samples(RobotEndpoint runtime) {
+        var list = JsonNodeFactory.instance.arrayNode();
+        list.addObject().put("id", "demo-6dof").put("name", "Demo 6-DOF arm");
+        return list;
+    }
+
+    /** The demo arm of sim-runtime/samples, zipped like the runtime does. */
+    @Override
+    public byte[] sample(RobotEndpoint runtime, String sampleId) {
+        if (!sampleId.equals("demo-6dof")) {
+            throw new RobotCommandRejectedException("no sample " + sampleId);
+        }
+        var directory = java.nio.file.Path.of("..", "sim-runtime", "samples", "demo-6dof");
+        var out = new java.io.ByteArrayOutputStream();
+        try (var zip = new java.util.zip.ZipOutputStream(out); var files = java.nio.file.Files.list(directory)) {
+            for (var file : files.toList()) {
+                zip.putNextEntry(new java.util.zip.ZipEntry(file.getFileName().toString()));
+                zip.write(java.nio.file.Files.readAllBytes(file));
+            }
+        } catch (java.io.IOException ex) {
+            throw new IllegalStateException(ex);
+        }
+        return out.toByteArray();
     }
 
     private static void sleep(long millis) {

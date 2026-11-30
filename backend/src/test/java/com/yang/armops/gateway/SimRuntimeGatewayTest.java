@@ -16,18 +16,18 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.*;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.*;
 
-/** Pins the HTTP contract with web_console (see web_console_node.py). */
-class WebConsoleRobotGatewayTest {
+/** Pins the HTTP contract with the simulation runtime (see sim-runtime/sim_runtime/bridge.py). */
+class SimRuntimeGatewayTest {
     private static final RobotEndpoint ARM = new RobotEndpoint(1L, "amr100", "http://arm:8591");
 
     private MockRestServiceServer server;
-    private WebConsoleRobotGateway gateway;
+    private SimRuntimeGateway gateway;
 
     @BeforeEach
     void setUp() {
         var builder = RestClient.builder();
         server = MockRestServiceServer.bindTo(builder).build();
-        gateway = new WebConsoleRobotGateway(builder.build(), new ObjectMapper());
+        gateway = new SimRuntimeGateway(builder.build(), new ObjectMapper());
     }
 
     @Test

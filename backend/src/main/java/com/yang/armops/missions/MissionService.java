@@ -125,7 +125,7 @@ public class MissionService {
         }
     }
 
-    Mission find(Long id) {
+    public Mission find(Long id) {
         return missionRepository.findWithSteps(id)
                 .orElseThrow(() -> new NotFoundException("Mission " + id + " not found"));
     }

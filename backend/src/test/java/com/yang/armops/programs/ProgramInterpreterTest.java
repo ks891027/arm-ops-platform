@@ -44,8 +44,17 @@ class ProgramInterpreterTest {
         }
 
         @Override
-        public List<Double> savedPose(String blockId, long poseId) {
-            return List.of(0.1 * poseId, 0.0, 0.0, 0.0, 0.0, 0.0);
+        public SavedPose savedPose(String blockId, long poseId) {
+            if (poseId == 9) { // typed in by hand: no tool position, and 7 joints
+                return new SavedPose("typed", List.of(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0), null);
+            }
+            return new SavedPose("p" + poseId, List.of(0.1 * poseId, 0.0, 0.0, 0.0, 0.0, 0.0),
+                    new TcpPose(List.of(0.4, 0.1, 0.9), List.of(Math.PI, 0.0, 0.0)));
+        }
+
+        @Override
+        public int jointCount(String blockId) {
+            return 6;
         }
 
         @Override
@@ -150,6 +159,24 @@ class ProgramInterpreterTest {
         assertThat(((MotionCommand.JointMove) host.moves.get(0)).joints().get(0)).isCloseTo(0.3, within(1e-9));
         assertThat(host.moves.get(0).motion()).isEqualTo(MotionType.FREE);
         assertThat(((MotionCommand.JointMove) host.moves.get(1)).joints()).containsExactly(0.0, 0.5, 1.0, 0.0, 0.0, 0.0);
+    }
+
+    @Test
+    void savedPoseByToolGoesToItsToolPosition() throws Exception {
+        var host = run("[{\"id\": \"p\", \"op\": \"move_saved_pose\", \"poseId\": 3, \"target\": \"tool\", \"motion\": \"LIN\"}]");
+        var move = (MotionCommand.PoseMove) host.moves.get(0);
+        assertThat(move.xyz()).containsExactly(0.4, 0.1, 0.9);
+        assertThat(move.motion()).isEqualTo(MotionType.LIN);
+    }
+
+    @Test
+    void poseWithOtherJointCountOrNoToolPositionIsAClearError() {
+        assertThatThrownBy(() -> run("[{\"id\": \"j\", \"op\": \"move_saved_pose\", \"poseId\": 9}]"))
+                .isInstanceOf(ProgramException.class)
+                .hasMessageContaining("has 7 joints but this arm has 6");
+        assertThatThrownBy(() -> run("[{\"id\": \"t\", \"op\": \"move_saved_pose\", \"poseId\": 9, \"target\": \"tool\"}]"))
+                .isInstanceOf(ProgramException.class)
+                .hasMessageContaining("no tool position");
     }
 
     @Test

@@ -23,11 +23,14 @@ public record Program(List<Stmt> body) {
     public record MoveJoints(String id, List<Expr> joints, MotionType motion) implements Stmt {
     }
 
-    /** A pose saved on the Poses page. */
-    public record MoveSavedPose(String id, long poseId, MotionType motion) implements Stmt {
+    /**
+     * A saved pose. By joints: the same joint angles (arm must have as many joints).
+     * By tool: the tool goes where it was when the pose was saved, any arm can do that.
+     */
+    public record MoveSavedPose(String id, long poseId, boolean byTool, MotionType motion) implements Stmt {
     }
 
-    /** Tool centre point: x y z in mm, roll pitch yaw in degrees, in the robot base frame. */
+    /** Tool centre point: x y z in mm, roll pitch yaw in degrees, in the world (scene) frame. */
     public record MovePose(String id, Expr x, Expr y, Expr z, Expr roll, Expr pitch, Expr yaw,
                            MotionType motion) implements Stmt {
     }

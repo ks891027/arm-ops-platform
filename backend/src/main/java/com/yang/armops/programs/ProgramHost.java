@@ -17,8 +17,11 @@ public interface ProgramHost {
     /** Moves and waits until the arm arrived. */
     void move(String blockId, MotionCommand command);
 
-    /** Joint angles (rad) of a saved pose. */
-    List<Double> savedPose(String blockId, long poseId);
+    /** A saved pose (joint angles in rad, tool pose if known). */
+    SavedPose savedPose(String blockId, long poseId);
+
+    /** Number of joints of the arm the program runs on; negative if unknown. */
+    int jointCount(String blockId);
 
     /** Home pose (rad) of the robot. */
     List<Double> homePose(String blockId);

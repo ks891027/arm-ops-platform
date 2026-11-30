@@ -46,6 +46,9 @@ public class RobotService {
     @Transactional
     public RobotDto setEnabled(Long id, boolean enabled) {
         var robot = find(id);
+        if (robot.getModelId() != null) {
+            throw new ConflictException(robot.getName() + " is a simulated arm: start or stop its simulation instead");
+        }
         robot.setEnabled(enabled);
         auditService.record(enabled ? "ROBOT_ENABLED" : "ROBOT_DISABLED", "robot", id, null);
         return toDto(robot);

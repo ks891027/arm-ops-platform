@@ -43,7 +43,7 @@ class SimulationAndProgramsIntegrationTest {
             <robot name="mini">
               <link name="world"/>
               <link name="base"><collision><geometry><mesh filename="package://mini_description/meshes/base.stl"/></geometry></collision></link>
-              <link name="l1"/><link name="flange"/>
+              <link name="l1"><visual><geometry><box size="0.1 0.1 0.3"/></geometry></visual></link><link name="flange"/>
               <joint name="fix" type="fixed"><parent link="world"/><child link="base"/></joint>
               <joint name="j1" type="revolute"><parent link="base"/><child link="l1"/><limit lower="-3" upper="3" velocity="2"/></joint>
               <joint name="j2" type="revolute"><parent link="l1"/><child link="flange"/><limit lower="-2" upper="2" velocity="2"/></joint>
@@ -72,7 +72,8 @@ class SimulationAndProgramsIntegrationTest {
         var id = model.get("id").asLong();
         assertThat(model.get("params").get("tipLink").asText()).isEqualTo("flange");
         assertThat(model.get("armJoints")).hasSize(2);
-        assertThat(model.get("warnings").toString()).contains("l1 has no collision geometry");
+        assertThat(model.get("warnings").toString()).contains("l1 has a visual mesh but no collision geometry")
+                .doesNotContain("flange has");   // a frame without geometry is normal
 
         var urdf = mvc.perform(auth(get("/api/robot-models/" + id + "/urdf"))).andExpect(status().isOk())
                 .andReturn().getResponse().getContentAsString();
@@ -88,15 +89,14 @@ class SimulationAndProgramsIntegrationTest {
         var id = uploadModel("").get("id").asLong();
         mvc.perform(auth(put("/api/robot-models/" + id + "/params")).contentType(MediaType.APPLICATION_JSON).content("""
                 {"baseLink":"world","tipLink":"flange","tcpOffset":[0,0,0,0,0,0],"homePose":[0,0,0],
-                 "maxAcceleration":2,"floor":true,"obstacles":[],"allowedCollisions":[]}"""))
+                 "maxAcceleration":2,"allowedCollisions":[]}"""))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.error").value(org.hamcrest.Matchers.containsString("arm has 2 joints")));
         mvc.perform(auth(put("/api/robot-models/" + id + "/params")).contentType(MediaType.APPLICATION_JSON).content("""
                 {"baseLink":"world","tipLink":"flange","tcpOffset":[0,0,0.1,0,0,0],"homePose":[0.5,-0.5],
-                 "maxAcceleration":3,"floor":false,"obstacles":[{"name":"table","size":[1,1,0.05],"position":[0.6,0,0.2]}],
-                 "allowedCollisions":[["base","l1"]]}"""))
+                 "maxAcceleration":3,"allowedCollisions":[["base","l1"]]}"""))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.params.obstacles[0].name").value("table"));
+                .andExpect(jsonPath("$.params.allowedCollisions[0][1]").value("l1"));
     }
 
     @Test
@@ -112,12 +112,16 @@ class SimulationAndProgramsIntegrationTest {
 
     private void runProgramOn(JsonNode robot) throws Exception {
         var arm = fake.arm(robot.get("baseUrl").asText());
+        arm.commands.clear();   // runtimes are pooled: earlier tests used this fake arm too
+        arm.tcp = java.util.List.of(0.4, 0.0, 0.3);
         try (var zip = new ZipInputStream(new ByteArrayInputStream(arm.loadedBundle))) {
             var names = new HashSet<String>();
             for (var e = zip.getNextEntry(); e != null; e = zip.getNextEntry()) {
                 names.add(e.getName());
             }
             assertThat(names).containsExactlyInAnyOrder("armops-model.json", "model.urdf", "mini/meshes/base.stl");
+            assertThat(fake.loadedBundle(robot.get("baseUrl").asText()).get("params").toString())
+                    .contains("\"scene\":{\"mount\":[0.0,0.0,0.0,0.0,0.0,0.0],\"floor\":true,\"objects\":[]");
         }
 
         var program = saveProgram("""
@@ -165,20 +169,25 @@ class SimulationAndProgramsIntegrationTest {
         var arm = fake.arm(robot.get("baseUrl").asText());
         arm.loadedBundle = null;
         arm.status = "unloaded:";     // the runtime container restarted
+        var robotId = robot.get("id").asLong();
+        waitUntil(() -> liveStatus(robotId).matches("(unloaded|loading).*"));   // the poller noticed
 
+        // refused: no model yet, or already loading it again
         mvc.perform(auth(post("/api/missions/" + saveProgram("{\"body\":[{\"id\":\"h\",\"op\":\"move_home\"}]}") + "/runs"))
-                        .contentType(MediaType.APPLICATION_JSON).content("{\"robotId\":" + robot.get("id").asLong() + "}"))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"robotId\":" + robotId + "}"))
                 .andExpect(status().isConflict())
-                .andExpect(jsonPath("$.error").value(org.hamcrest.Matchers.containsString("no robot model loaded")));
+                .andExpect(jsonPath("$.error").value(org.hamcrest.Matchers.anyOf(
+                        org.hamcrest.Matchers.containsString("no robot model loaded"),
+                        org.hamcrest.Matchers.containsString("loading"))));
 
         waitUntil(() -> arm.loadedBundle != null);
         arm.status = "idle:";
         release(robot);
     }
 
-    /** Disables the robot so its simulation slot is free for the next test. */
+    /** Stops the simulation so its runtime is free for the next test. */
     private void release(JsonNode robot) throws Exception {
-        mvc.perform(auth(put("/api/robots/" + robot.get("id").asLong() + "/enabled?value=false"))).andExpect(status().isOk());
+        mvc.perform(auth(post("/api/robots/" + robot.get("id").asLong() + "/simulation/stop"))).andExpect(status().isOk());
     }
 
     @Test
@@ -195,30 +204,166 @@ class SimulationAndProgramsIntegrationTest {
     }
 
     @Test
-    void modelInUseCannotBeDeletedAndSlotsRunOut() throws Exception {
-        var modelId = uploadModel("").get("id").asLong();
-        var robot = simulate(modelId);
-        mvc.perform(auth(delete("/api/robot-models/" + modelId))).andExpect(status().isConflict());
+    void runtimesArePooledAndTheLeastRecentlyUsedIdleArmIsTakenOver() throws Exception {
+        var runtimes = read(mvc.perform(auth(get("/api/simulation/runtimes")))).size();
+        var robots = new java.util.ArrayList<JsonNode>();
+        for (int i = 0; i <= runtimes; i++) {
+            robots.add(simulate(uploadModel("").get("id").asLong()));
+        }
+        // the last arm took over a runtime: the arm that had it is no longer simulating
+        var last = robots.get(runtimes);
+        var previousOwner = robots.subList(0, runtimes).stream()
+                .filter(r -> r.get("baseUrl").asText().equals(last.get("baseUrl").asText()))
+                .reduce((a, b) -> b).orElseThrow();
+        var stopped = read(mvc.perform(auth(get("/api/robots/" + previousOwner.get("id").asLong()))));
+        assertThat(stopped.get("enabled").asBoolean()).isFalse();
+        assertThat(stopped.get("baseUrl").isNull()).isTrue();
+        // and it was the least recently used of them: the first one started by this test
+        assertThat(previousOwner.get("id").asLong()).isEqualTo(robots.get(0).get("id").asLong());
 
-        var free = 0;
-        for (var slot : read(mvc.perform(auth(get("/api/simulation/runtimes"))))) {
-            if (slot.get("robotId").isNull()) {
-                free++;
+        // starting the same arm again is a no-op; the robot row is reused
+        assertThat(simulate(last.get("modelId").asLong()).get("id").asLong()).isEqualTo(last.get("id").asLong());
+
+        // deleting a model keeps its robot (run history) but detaches it
+        mvc.perform(auth(delete("/api/robot-models/" + last.get("modelId").asLong()))).andExpect(status().isNoContent());
+        var detached = read(mvc.perform(auth(get("/api/robots/" + last.get("id").asLong()))));
+        assertThat(detached.get("modelId").isNull()).isTrue();
+        assertThat(detached.get("enabled").asBoolean()).isFalse();
+    }
+
+    @Test
+    void sceneObjectsAndMeshesAreSentWithTheArm() throws Exception {
+        var scene = read(mvc.perform(auth(post("/api/scenes")).contentType(MediaType.APPLICATION_JSON).content("""
+                {"name":"cell-%s","data":{"mount":[0,0,0.75,0,0,0],"floor":true,
+                 "objects":[{"name":"table","shape":"box","size":[1,1,0.05],"position":[0.5,0,0.725]}]}}"""
+                        .formatted(UUID.randomUUID()))).andExpect(status().isCreated()));
+        var sceneId = scene.get("id").asLong();
+        var withMesh = """
+                {"name":"%s","data":{"mount":[0,0,0.75,0,0,0],"floor":true,"objects":[
+                  {"name":"table","shape":"box","size":[1,1,0.05],"position":[0.5,0,0.725]},
+                  {"name":"fixture","shape":"mesh","mesh":"cell.stl","position":[0.5,0.3,0.75],"scale":[0.001,0.001,0.001]}]}}"""
+                .formatted(scene.get("name").asText());
+        mvc.perform(auth(put("/api/scenes/" + sceneId)).contentType(MediaType.APPLICATION_JSON).content(withMesh))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value(org.hamcrest.Matchers.containsString("upload the mesh file")));
+        mvc.perform(auth(multipart("/api/scenes/" + sceneId + "/files")
+                        .file(new MockMultipartFile("file", "cell.stl", "model/stl", "solid cell".getBytes(StandardCharsets.UTF_8)))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.files[0].name").value("cell.stl"));
+        mvc.perform(auth(multipart("/api/scenes/" + sceneId + "/files")
+                        .file(new MockMultipartFile("file", "evil.exe", "application/octet-stream", new byte[]{1}))))
+                .andExpect(status().isBadRequest());
+        mvc.perform(auth(put("/api/scenes/" + sceneId)).contentType(MediaType.APPLICATION_JSON).content(withMesh))
+                .andExpect(status().isOk());
+
+        var robot = simulate(uploadModel("").get("id").asLong(), sceneId);
+        try {
+            assertThat(robot.get("sceneId").asLong()).isEqualTo(sceneId);
+            var bundle = fake.loadedBundle(robot.get("baseUrl").asText());
+            var params = (JsonNode) bundle.get("params");
+            assertThat(params.at("/scene/mount/2").asDouble()).isEqualTo(0.75);
+            assertThat(params.at("/scene/objects/1/mesh").asText()).isEqualTo("scene/cell.stl");
+            assertThat(bundle.get("files").toString()).contains("scene/cell.stl");
+
+            mvc.perform(auth(delete("/api/scenes/" + sceneId + "/files/cell.stl"))).andExpect(status().isConflict());
+            mvc.perform(auth(get("/api/scenes/" + sceneId + "/files/cell.stl"))).andExpect(status().isOk());
+
+            // back to the bare floor: pushed again without the scene
+            simulate(robot.get("modelId").asLong(), null);
+            var floorOnly = (JsonNode) fake.loadedBundle(robot.get("baseUrl").asText()).get("params");
+            assertThat(floorOnly.at("/scene/objects").size()).isZero();
+        } finally {
+            release(robot);
+        }
+    }
+
+    @Test
+    void sharedPosesWorkByToolOnAnyArmAndByJointsOnlyWithTheSameJointCount() throws Exception {
+        var robot = simulate(uploadModel("home_pose: [0.1, 0.2]\n").get("id").asLong());
+        try {
+            // the fake arm reports 6 joints while the model has 2: like a pose taught on another arm
+            fake.arm(robot.get("baseUrl").asText()).joints = java.util.List.of(0.0, -1.57, 1.57, -1.57, -1.57, 0.0);
+            waitUntil(() -> liveJointCount(robot.get("id").asLong()) == 6);
+            var pose = read(mvc.perform(auth(post("/api/poses/teach")).contentType(MediaType.APPLICATION_JSON)
+                    .content("{\"name\":\"pick-%s\",\"robotId\":%d}".formatted(UUID.randomUUID(), robot.get("id").asLong())))
+                    .andExpect(status().isCreated()));
+            assertThat(pose.get("tcp").get("xyz").size()).isEqualTo(3);
+            assertThat(pose.get("modelId").asLong()).isEqualTo(robot.get("modelId").asLong());
+            var poseId = pose.get("id").asLong();
+
+            var byTool = waitForFinal(startRun(saveProgram("""
+                    {"body":[{"id":"t","op":"move_saved_pose","poseId":%d,"target":"tool","motion":"LIN"}]}""".formatted(poseId)),
+                    robot.get("id").asLong()));
+            assertThat(byTool.get("status").asText()).isEqualTo("SUCCEEDED");
+
+            var byJoints = waitForFinal(startRun(saveProgram("""
+                    {"body":[{"id":"j","op":"move_saved_pose","poseId":%d}]}""".formatted(poseId)), robot.get("id").asLong()));
+            assertThat(byJoints.get("status").asText()).isEqualTo("FAILED");
+            assertThat(byJoints.get("message").asText()).contains("has 6 joints but this arm has 2");
+            assertThat(byJoints.get("currentBlock").asText()).isEqualTo("j");
+        } finally {
+            release(robot);
+        }
+    }
+
+    @Test
+    void armCanBeMovedByHandButNotWhileATaskRuns() throws Exception {
+        var robot = simulate(uploadModel("").get("id").asLong());
+        var arm = fake.arm(robot.get("baseUrl").asText());
+        try {
+            mvc.perform(auth(post("/api/robots/" + robot.get("id").asLong() + "/move")).contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"type\":\"relative\",\"xyz\":[0,0,-0.05],\"motion\":\"LIN\",\"velocity\":20}"))
+                    .andExpect(status().isOk());
+            waitUntil(() -> arm.commands.stream().anyMatch(c -> c instanceof com.yang.armops.gateway.MotionCommand.RelativeMove));
+            waitUntil(() -> liveStatus(robot.get("id").asLong()).startsWith("finish"));
+
+            arm.moveMillis = 1500;
+            var runId = startRun(saveProgram("{\"body\":[{\"id\":\"d\",\"op\":\"move_relative\",\"dx\":{\"num\":0},"
+                    + "\"dy\":{\"num\":0},\"dz\":{\"num\":-10},\"motion\":\"LIN\"}]}"), robot.get("id").asLong());
+            mvc.perform(auth(post("/api/robots/" + robot.get("id").asLong() + "/move")).contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"type\":\"joint\",\"joints\":[0,0],\"motion\":\"PTP\",\"velocity\":20}"))
+                    .andExpect(status().isConflict())
+                    .andExpect(jsonPath("$.error").value(org.hamcrest.Matchers.containsString("running a task")));
+            waitForFinal(runId);
+        } finally {
+            arm.moveMillis = 200;
+            release(robot);
+        }
+    }
+
+    @Test
+    void comparisonRunsTheMissionOnEachArmInTurn() throws Exception {
+        var samples = read(mvc.perform(auth(get("/api/robot-models/samples"))).andExpect(status().isOk()));
+        assertThat(samples.findValuesAsText("id")).contains("demo-6dof");
+        var demo = read(mvc.perform(auth(post("/api/robot-models/samples/demo-6dof")).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"name\":\"demo-%s\"}".formatted(UUID.randomUUID()))).andExpect(status().isCreated()));
+        assertThat(demo.get("armJoints")).hasSize(6);
+        var mini = uploadModel("home_pose: [0.1, 0.2]\n");
+
+        // two joint values: fine for the 2-joint arm, a clear error for the 6-joint one
+        var mission = saveProgram("{\"body\":[{\"id\":\"j\",\"op\":\"move_joints\",\"joints\":[{\"num\":10},{\"num\":20}]}]}");
+        var comparison = read(mvc.perform(auth(post("/api/comparisons")).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"missionId\":%d,\"modelIds\":[%d,%d]}".formatted(mission, mini.get("id").asLong(), demo.get("id").asLong())))
+                .andExpect(status().isAccepted()));
+        var id = comparison.get("id").asLong();
+        JsonNode result = null;
+        var deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos();
+        while (System.nanoTime() < deadline) {
+            result = read(mvc.perform(auth(get("/api/comparisons/" + id))));
+            if (result.get("status").asText().equals("DONE")) {
+                break;
             }
+            Thread.sleep(100);
         }
-        var extra = new java.util.ArrayList<Long>();
-        for (int i = 0; i < free; i++) {
-            extra.add(simulate(modelId).get("id").asLong());
-        }
-        mvc.perform(auth(post("/api/robot-models/" + modelId + "/simulate")).contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"name\":\"one-too-many-" + UUID.randomUUID() + "\"}"))
-                .andExpect(status().isConflict());
-
-        // free the slots again for the other tests
-        extra.add(robot.get("id").asLong());
-        for (var id : extra) {
-            mvc.perform(auth(put("/api/robots/" + id + "/enabled?value=false"))).andExpect(status().isOk());
-        }
+        assertThat(result.get("status").asText()).isEqualTo("DONE");
+        var entries = result.get("entries");
+        assertThat(entries.get(0).get("status").asText()).isEqualTo("SUCCEEDED");
+        assertThat(entries.get(0).get("moves").asInt()).isEqualTo(1);
+        assertThat(entries.get(1).get("status").asText()).isEqualTo("FAILED");
+        assertThat(entries.get(1).get("message").asText()).contains("has 2 joints but this arm has 6");
+        assertThat(entries.get(1).get("failedBlock").asText()).isEqualTo("j");
+        var run = read(mvc.perform(auth(get("/api/runs/" + entries.get(0).get("runId").asLong()))));
+        assertThat(run.get("comparisonId").asLong()).isEqualTo(id);
     }
 
     // ---------------------------------------------------------------- helpers
@@ -238,14 +383,18 @@ class SimulationAndProgramsIntegrationTest {
             }
         }
         var file = new MockMultipartFile("file", "mini.zip", "application/zip", out.toByteArray());
-        return read(mvc.perform(auth(multipart("/api/robot-models").file(file).param("name", "mini-" + UUID.randomUUID())))
-                .andExpect(status().isCreated()));
+        var result = mvc.perform(auth(multipart("/api/robot-models").file(file).param("name", "mini-" + UUID.randomUUID())));
+        return read(result.andExpect(status().isCreated()));
     }
 
     private JsonNode simulate(long modelId) throws Exception {
+        return simulate(modelId, null);
+    }
+
+    private JsonNode simulate(long modelId, Long sceneId) throws Exception {
         var robot = read(mvc.perform(auth(post("/api/robot-models/" + modelId + "/simulate"))
-                        .contentType(MediaType.APPLICATION_JSON).content("{\"name\":\"sim-" + UUID.randomUUID() + "\"}"))
-                .andExpect(status().isCreated()));
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"sceneId\":" + sceneId + "}"))
+                .andExpect(status().isOk()));
         assertThat(robot.get("modelId").asLong()).isEqualTo(modelId);
         waitUntil(() -> isOnline(robot.get("id").asLong()));
         return robot;
@@ -259,8 +408,9 @@ class SimulationAndProgramsIntegrationTest {
     }
 
     private long startRun(long missionId, long robotId) throws Exception {
-        return read(mvc.perform(auth(post("/api/missions/" + missionId + "/runs")).contentType(MediaType.APPLICATION_JSON)
-                .content("{\"robotId\":" + robotId + "}")).andExpect(status().isAccepted())).get("id").asLong();
+        var result = mvc.perform(auth(post("/api/missions/" + missionId + "/runs")).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"robotId\":" + robotId + "}"));
+        return read(result.andExpect(status().isAccepted())).get("id").asLong();
     }
 
     private JsonNode waitForFinal(long runId) throws Exception {
@@ -279,7 +429,24 @@ class SimulationAndProgramsIntegrationTest {
     private boolean isOnline(long robotId) {
         try {
             var live = read(mvc.perform(auth(get("/api/robots/" + robotId)))).get("live");
-            return live != null && !live.isNull() && live.get("online").asBoolean();
+            return live != null && !live.isNull() && live.get("online").asBoolean()
+                    && !live.get("armStatus").asText().startsWith("loading");
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private String liveStatus(long robotId) {
+        try {
+            return read(mvc.perform(auth(get("/api/robots/" + robotId)))).at("/live/armStatus").asText();
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private int liveJointCount(long robotId) {
+        try {
+            return read(mvc.perform(auth(get("/api/robots/" + robotId)))).at("/live/joints").size();
         } catch (Exception e) {
             throw new IllegalStateException(e);
         }

@@ -38,6 +38,14 @@ public class ProgramInterpreter {
         return motions;
     }
 
+    private void requireJointCount(String blockId, int given, String what) {
+        int arm = host.jointCount(blockId);
+        if (arm >= 0 && given != arm) {
+            throw new ProgramException(blockId, what + " has " + given + " joints but this arm has " + arm
+                    + (what.startsWith("Pose") ? "; move to it by tool position instead" : ""));
+        }
+    }
+
     private void execute(List<Stmt> body) {
         for (var statement : body) {
             if (++statements > MAX_STATEMENTS) {
@@ -55,10 +63,22 @@ public class ProgramInterpreter {
                 for (var e : m.joints()) {
                     joints.add(Math.toRadians(number(e, m.id())));
                 }
+                requireJointCount(m.id(), joints.size(), "This block");
                 move(m.id(), new MotionCommand.JointMove(joints, m.motion(), velocity()));
             }
-            case Program.MoveSavedPose m ->
-                    move(m.id(), new MotionCommand.JointMove(host.savedPose(m.id(), m.poseId()), m.motion(), velocity()));
+            case Program.MoveSavedPose m -> {
+                var pose = host.savedPose(m.id(), m.poseId());
+                if (m.byTool()) {
+                    if (pose.tcp() == null) {
+                        throw new ProgramException(m.id(), "Pose " + pose.name()
+                                + " has no tool position (it was typed in, not saved on an arm); move to it by joints");
+                    }
+                    move(m.id(), new MotionCommand.PoseMove(pose.tcp().xyz(), pose.tcp().rpy(), m.motion(), velocity()));
+                } else {
+                    requireJointCount(m.id(), pose.joints().size(), "Pose " + pose.name());
+                    move(m.id(), new MotionCommand.JointMove(pose.joints(), m.motion(), velocity()));
+                }
+            }
             case Program.MoveHome m ->
                     move(m.id(), new MotionCommand.JointMove(host.homePose(m.id()), m.motion(), velocity()));
             case Program.MovePose m -> move(m.id(), new MotionCommand.PoseMove(

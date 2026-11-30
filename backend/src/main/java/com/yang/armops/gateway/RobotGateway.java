@@ -4,9 +4,9 @@ package com.yang.armops.gateway;
  * Port to one robot arm. The rest of the backend (missions, telemetry) only
  * knows this interface, the same way the store only knows PaymentGateway.
  *
- * <p>Implementation: {@link WebConsoleRobotGateway}, HTTP to an arm_interface
- * web_console, to the simulation runtime (same protocol plus extensions), or
- * to the mock robot.
+ * <p>Implementation: {@link SimRuntimeGateway}, HTTP to a simulation runtime.
+ * Tests use an in-memory fake; another arm backend (a real controller, a
+ * different simulator) would be one more implementation.
  */
 public interface RobotGateway {
     /** @throws RobotUnreachableException when the robot cannot be read */
@@ -32,9 +32,15 @@ public interface RobotGateway {
     /** Sets a digital output, e.g. the simulated tool ("tool", 1 = closed). */
     void setIo(RobotEndpoint robot, String pin, int state);
 
-    /** Simulation runtime only: replaces the simulated robot with the model in this bundle. */
+    /** Replaces the simulated robot with the model (and scene) in this bundle. */
     void loadModel(RobotEndpoint robot, byte[] bundleZip);
 
-    /** Simulation runtime only: loading status, warnings and frames of the current model. */
+    /** Loading status, warnings and frames of the current model. */
     com.fasterxml.jackson.databind.JsonNode modelStatus(RobotEndpoint robot);
+
+    /** Open-source sample arms a runtime can package. */
+    com.fasterxml.jackson.databind.JsonNode samples(RobotEndpoint runtime);
+
+    /** One sample arm as an upload-ready zip (URDF + meshes + robot.yaml). */
+    byte[] sample(RobotEndpoint runtime, String sampleId);
 }

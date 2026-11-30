@@ -2,8 +2,7 @@ package com.yang.armops.gateway;
 
 /**
  * The robot's /arm_status string, "state:detail", e.g. "idle:",
- * "executing:joint_target", "finish:joint_target", "failed:emergency_stop".
- * See ARM_STATUS_LIST.md in the arm_control repo for the full list.
+ * "executing:ptp", "finish:lin", "failed:emergency_stop", "loading:model".
  */
 public record ArmStatus(String state, String detail, String raw) {
     public static final ArmStatus UNKNOWN = new ArmStatus("unknown", "", "");

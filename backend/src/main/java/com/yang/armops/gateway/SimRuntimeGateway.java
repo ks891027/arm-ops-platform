@@ -21,41 +21,48 @@ import java.util.Map;
 import java.util.function.Supplier;
 
 /**
- * Talks to the arm_interface web_console node over its JSON HTTP API:
+ * Talks to a simulation runtime (sim-runtime/, one simulated arm) over its JSON HTTP API:
  *
  * <pre>
- * GET  /api/state         joints.positions, arm_status.value (+ tcp, motion, io on the simulator)
- * POST /api/plan          {"joints": [6 rad], "speed": "low"|"high"} -> {"preview_id": ...}
- * POST /api/execute       {"preview_id": ...}  (publishes /arm_control joint_target)
+ * GET  /api/state         joints, arm_status, tcp (world frame), current motion, io
+ * POST /api/plan          {"type": "joint"|"pose"|"relative", "motion": "PTP"|"LIN"|"FREE", ...} -> {"preview_id": ...}
+ * POST /api/execute       {"preview_id": ...} -> {"motion_id": n}
  * POST /api/arm_control   {"state": "cancel"}
  * POST /api/io            {"pin": ..., "state": 0|1}
+ * POST /api/model         model bundle zip (loads another arm / scene)
+ * GET  /api/samples       open-source sample arms; /api/samples/{id}.zip downloads one
  * </pre>
  *
- * The simulation runtime (sim-runtime/) speaks the same protocol and adds
- * {@code "type": "pose"|"relative"}, {@code "motion": "LIN"|"FREE"}, a motion id
- * on execute, and POST /api/model to load a robot. Errors come back as
+ * Plan-then-execute is the same pattern robot web consoles use, so another
+ * arm backend could implement this protocol too. Errors come back as
  * {"ok": false, "error": "..."} with 4xx (409 busy, 422 unreachable or blocked...).
  */
 @Component
-public class WebConsoleRobotGateway implements RobotGateway {
+public class SimRuntimeGateway implements RobotGateway {
     private final RestClient restClient;
+    /** Same, with a long read timeout: building a sample package runs xacro and zips meshes. */
+    private final RestClient slowClient;
     private final ObjectMapper objectMapper;
 
     @Autowired
-    public WebConsoleRobotGateway(RestClient.Builder builder, ObjectMapper objectMapper) {
+    public SimRuntimeGateway(RestClient.Builder builder, ObjectMapper objectMapper) {
         var httpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(1)).build();
         var requestFactory = new JdkClientHttpRequestFactory(httpClient);
         requestFactory.setReadTimeout(Duration.ofSeconds(5)); // planning can take a moment
         // Buffer bodies so requests carry Content-Length. The JDK client otherwise streams
-        // them chunked, and web_console (Python BaseHTTPRequestHandler) only reads
+        // them chunked, and the runtime (Python BaseHTTPRequestHandler) only reads
         // Content-Length bytes: it would see an empty body.
-        this.restClient = builder.requestFactory(new BufferingClientHttpRequestFactory(requestFactory)).build();
+        this.restClient = builder.clone().requestFactory(new BufferingClientHttpRequestFactory(requestFactory)).build();
+        var slowFactory = new JdkClientHttpRequestFactory(httpClient);
+        slowFactory.setReadTimeout(Duration.ofSeconds(120));
+        this.slowClient = builder.clone().requestFactory(new BufferingClientHttpRequestFactory(slowFactory)).build();
         this.objectMapper = objectMapper;
     }
 
     /** For tests: use the builder as-is (e.g. bound to MockRestServiceServer). */
-    WebConsoleRobotGateway(RestClient restClient, ObjectMapper objectMapper) {
+    SimRuntimeGateway(RestClient restClient, ObjectMapper objectMapper) {
         this.restClient = restClient;
+        this.slowClient = restClient;
         this.objectMapper = objectMapper;
     }
 
@@ -101,10 +108,7 @@ public class WebConsoleRobotGateway implements RobotGateway {
         return motionId.isNumber() ? new MoveHandle(motionId.asLong()) : MoveHandle.NONE;
     }
 
-    /**
-     * Joint moves keep the plain web_console format (joints + speed) so real
-     * arms understand them; the simulator also reads type, motion and velocity.
-     */
+    /** "speed" is the older low/high form of velocity, kept for simple consoles. */
     static Map<String, Object> planBody(MotionCommand command) {
         var body = new LinkedHashMap<String, Object>();
         body.put("motion", command.motion().name());
@@ -134,18 +138,34 @@ public class WebConsoleRobotGateway implements RobotGateway {
 
     @Override
     public void loadModel(RobotEndpoint robot, byte[] bundleZip) {
-        call(robot, () -> restClient.post()
+        // safe to repeat (a second push just restarts loading): a runtime that is still
+        // starting (container restart) gets a few seconds
+        retryConnect(robot, 3, () -> call(robot, () -> slowClient.post()
                 .uri(robot.baseUrl() + "/api/model")
                 .contentType(MediaType.valueOf("application/zip"))
                 .body(bundleZip)
                 .retrieve()
                 .onStatus(HttpStatusCode::isError, (req, res) -> { throw error(robot, res.getStatusCode(), res.getBody().readAllBytes()); })
-                .body(JsonNode.class));
+                .body(JsonNode.class)));
     }
 
     @Override
     public JsonNode modelStatus(RobotEndpoint robot) {
         return get(robot, "/api/model");
+    }
+
+    @Override
+    public JsonNode samples(RobotEndpoint runtime) {
+        return get(runtime, "/api/samples");
+    }
+
+    @Override
+    public byte[] sample(RobotEndpoint runtime, String sampleId) {
+        return call(runtime, () -> slowClient.get()
+                .uri(runtime.baseUrl() + "/api/samples/" + sampleId + ".zip")
+                .retrieve()
+                .onStatus(HttpStatusCode::isError, (req, res) -> { throw error(runtime, res.getStatusCode(), res.getBody().readAllBytes()); })
+                .body(byte[].class));
     }
 
     /**
@@ -162,6 +182,24 @@ public class WebConsoleRobotGateway implements RobotGateway {
                 throw ex;   // the robot answered with 5xx: repeating will not help
             }
             return request.get();
+        }
+    }
+
+    private static <T> T retryConnect(RobotEndpoint robot, int attempts, Supplier<T> request) {
+        for (int i = 1; ; i++) {
+            try {
+                return request.get();
+            } catch (RobotUnreachableException ex) {
+                if (i >= attempts || !(ex.getCause() instanceof ResourceAccessException)) {
+                    throw ex;
+                }
+                try {
+                    Thread.sleep(2000);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw ex;
+                }
+            }
         }
     }
 

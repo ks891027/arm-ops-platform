@@ -11,6 +11,7 @@ import com.yang.armops.gateway.TcpPose;
 import com.yang.armops.programs.ProgramException;
 import com.yang.armops.programs.ProgramHost;
 import com.yang.armops.programs.ProgramInterpreter;
+import com.yang.armops.programs.SavedPose;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
 import lombok.extern.slf4j.Slf4j;
@@ -178,18 +179,23 @@ public class MissionExecutor {
         }
 
         @Override
-        public List<Double> savedPose(String blockId, long poseId) {
-            var joints = plan.poses().get(poseId);
-            if (joints == null) {
+        public SavedPose savedPose(String blockId, long poseId) {
+            var pose = plan.poses().get(poseId);
+            if (pose == null) {
                 throw new ProgramException(blockId, "Pose " + poseId + " no longer exists");
             }
-            return joints;
+            return pose;
+        }
+
+        @Override
+        public int jointCount(String blockId) {
+            return plan.home() == null ? -1 : plan.home().size();
         }
 
         @Override
         public List<Double> homePose(String blockId) {
             if (plan.home() == null) {
-                throw new ProgramException(blockId, "This robot has no home pose (only simulated robots do)");
+                throw new ProgramException(blockId, "This robot has no robot model, so it has no home pose");
             }
             return plan.home();
         }
@@ -231,9 +237,9 @@ public class MissionExecutor {
      * Follows one move until it is done.
      *
      * <p>With a motion id (simulation runtime) the robot says exactly which
-     * command a status belongs to. Without one (web_console), the status may
+     * command a status belongs to. Without one (a simpler robot API), the status may
      * still be the previous step's ("finish:..." or a stale "failed:..."),
-     * because mission_node has not picked up the command yet: a "failed" only
+     * because the robot has not picked up the command yet: a "failed" only
      * counts after we saw the arm busy or after start-grace, and "arrived"
      * means the joints are really at the target.
      */

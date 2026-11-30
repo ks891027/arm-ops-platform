@@ -26,7 +26,12 @@ public class RobotModelController {
     private final RobotModelService modelService;
     private final SimulationService simulationService;
 
-    public record SimulateRequest(String name) {
+    /** @param sceneId scene to simulate in; null = floor only */
+    public record SimulateRequest(Long sceneId) {
+    }
+
+    public record ImportSampleRequest(@jakarta.validation.constraints.NotBlank
+                                      @jakarta.validation.constraints.Size(max = 100) String name) {
     }
 
     @GetMapping("/robot-models")
@@ -41,6 +46,20 @@ public class RobotModelController {
     @Operation(summary = "Upload a .zip (URDF + meshes, optional robot.yaml) or a single .urdf")
     public RobotModelDto upload(@RequestParam String name, @RequestParam("file") MultipartFile file) {
         return modelService.upload(name, file);
+    }
+
+    @GetMapping("/robot-models/samples")
+    @PreAuthorize("hasRole('VIEWER')")
+    @Operation(summary = "Open-source arms that can be imported with one click")
+    public JsonNode samples() {
+        return simulationService.samples();
+    }
+
+    @PostMapping("/robot-models/samples/{sampleId}")
+    @PreAuthorize("hasRole('OPERATOR')")
+    @ResponseStatus(HttpStatus.CREATED)
+    public RobotModelDto importSample(@PathVariable String sampleId, @Valid @RequestBody ImportSampleRequest request) {
+        return simulationService.importSample(sampleId, request.name().trim());
     }
 
     @GetMapping("/robot-models/{id}")
@@ -82,10 +101,16 @@ public class RobotModelController {
 
     @PostMapping("/robot-models/{id}/simulate")
     @PreAuthorize("hasRole('OPERATOR')")
-    @ResponseStatus(HttpStatus.CREATED)
-    @Operation(summary = "Start a simulated robot running this model on a free simulation runtime")
+    @Operation(summary = "Run this model in a scene: takes a free simulator, or the least recently used idle one")
     public RobotDto simulate(@PathVariable Long id, @RequestBody(required = false) SimulateRequest request) {
-        return simulationService.simulate(id, request == null ? null : request.name());
+        return simulationService.start(id, request == null ? null : request.sceneId());
+    }
+
+    @PostMapping("/robots/{id}/simulation/stop")
+    @PreAuthorize("hasRole('OPERATOR')")
+    @Operation(summary = "Stop simulating and free the simulator")
+    public RobotDto stop(@PathVariable Long id) {
+        return simulationService.stop(id);
     }
 
     @GetMapping("/simulation/runtimes")

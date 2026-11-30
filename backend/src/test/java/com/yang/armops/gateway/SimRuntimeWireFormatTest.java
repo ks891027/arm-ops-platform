@@ -16,11 +16,11 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Uses the production HTTP stack against a real socket. web_console reads
+ * Uses the production HTTP stack against a real socket. The runtime (Python) reads
  * exactly Content-Length bytes, so a chunked request arrives as an empty body;
  * MockRestServiceServer would not catch that because it bypasses the request factory.
  */
-class WebConsoleWireFormatTest {
+class SimRuntimeWireFormatTest {
     private HttpServer server;
     private final List<String> received = new CopyOnWriteArrayList<>();
 
@@ -85,7 +85,7 @@ class WebConsoleWireFormatTest {
                 }
             });
             serverThread.start();
-            var gateway = new WebConsoleRobotGateway(RestClient.builder(), new ObjectMapper());
+            var gateway = new SimRuntimeGateway(RestClient.builder(), new ObjectMapper());
             var arm = new RobotEndpoint(1L, "arm", "http://127.0.0.1:" + socket.getLocalPort());
 
             gateway.setIo(arm, "tool", 1);
@@ -97,7 +97,7 @@ class WebConsoleWireFormatTest {
 
     @Test
     void postsCarryContentLengthAndAJsonBody() {
-        var gateway = new WebConsoleRobotGateway(RestClient.builder(), new ObjectMapper());
+        var gateway = new SimRuntimeGateway(RestClient.builder(), new ObjectMapper());
         var arm = new RobotEndpoint(1L, "arm", "http://127.0.0.1:" + server.getAddress().getPort());
 
         gateway.startMove(arm, new JointTarget(List.of(0.0, -1.57, 1.57, -1.57, -1.57, 0.0), Speed.LOW));

@@ -1,6 +1,6 @@
 package com.yang.armops.gateway;
 
-/** web_console / mission_node speed: low = 0.1 scaling, high = 0.3. */
+/** Speed of the simple (step-list) missions: low = 0.1 scaling, high = 0.3. */
 public enum Speed {
     LOW,
     HIGH;

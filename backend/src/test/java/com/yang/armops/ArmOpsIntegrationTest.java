@@ -169,7 +169,7 @@ class ArmOpsIntegrationTest {
     @Test
     void poseFormIsValidated() throws Exception {
         mvc.perform(auth(post("/api/poses"), admin).contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"name\":\"bad\",\"joints\":[0,0,0]}"))
+                        .content("{\"name\":\"bad\",\"joints\":[]}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.joints").exists());
     }

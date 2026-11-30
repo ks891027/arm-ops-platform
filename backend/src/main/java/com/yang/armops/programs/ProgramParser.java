@@ -71,7 +71,11 @@ public final class ProgramParser {
                 if (!n.path("poseId").canConvertToLong()) {
                     throw new ProgramException(id, "Choose a saved pose");
                 }
-                yield new Program.MoveSavedPose(id, n.path("poseId").asLong(), motion(n, id));
+                var target = n.path("target").asText("joints");
+                if (!target.equals("joints") && !target.equals("tool")) {
+                    throw new ProgramException(id, "target must be joints or tool");
+                }
+                yield new Program.MoveSavedPose(id, n.path("poseId").asLong(), target.equals("tool"), motion(n, id));
             }
             case "move_pose" -> new Program.MovePose(id, expr(n.get("x"), id, depth), expr(n.get("y"), id, depth),
                     expr(n.get("z"), id, depth), expr(n.get("roll"), id, depth), expr(n.get("pitch"), id, depth),

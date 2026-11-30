@@ -43,6 +43,14 @@ public class MissionRun {
 
     private Long requestedBy;
 
+    /** Scene the arm was simulated in (null = floor only). */
+    @Setter
+    private Long sceneId;
+
+    /** Set when the run is part of a multi-arm comparison. */
+    @Setter
+    private Long comparisonId;
+
     @Column(name = "created_at", insertable = false, updatable = false)
     private Instant createdAt;
 

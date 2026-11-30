@@ -8,7 +8,10 @@ import com.yang.armops.auth.CurrentUser;
 import com.yang.armops.common.ConflictException;
 import com.yang.armops.common.NotFoundException;
 import com.yang.armops.files.ObjectStore;
+import com.yang.armops.missions.MissionRunRepository;
+import com.yang.armops.missions.MissionStatus;
 import com.yang.armops.robots.RobotRepository;
+import com.yang.armops.scenes.SceneBundle;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Sort;
@@ -23,6 +26,7 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -46,6 +50,7 @@ import java.util.zip.ZipOutputStream;
 public class RobotModelService {
     private final RobotModelRepository repository;
     private final RobotRepository robotRepository;
+    private final MissionRunRepository runRepository;
     private final ObjectStore objectStore;
     private final ObjectMapper objectMapper;
     private final AuditService auditService;
@@ -54,6 +59,15 @@ public class RobotModelService {
     // ------------------------------------------------------------------ upload
 
     public RobotModelDto upload(String name, MultipartFile file) {
+        try (var in = file.getInputStream()) {
+            return upload(name, file.getOriginalFilename(), in);
+        } catch (IOException ex) {
+            throw new InvalidModelException("Could not read the upload: " + ex.getMessage());
+        }
+    }
+
+    /** Same as an upload, from any stream (used to import the open-source sample arms). */
+    public RobotModelDto upload(String name, String filename, InputStream in) {
         if (name == null || name.isBlank() || name.length() > 100) {
             throw new IllegalArgumentException("Name is required (max 100 characters)");
         }
@@ -61,8 +75,8 @@ public class RobotModelService {
             throw new ConflictException("A model named " + name + " already exists");
         }
         var prefix = "models/" + UUID.randomUUID() + "/";
-        try (var in = file.getInputStream()) {
-            var contents = ModelPackageReader.read(file.getOriginalFilename(), in,
+        try {
+            var contents = ModelPackageReader.read(filename, in,
                     (path, content, size) -> objectStore.put(prefix + "files/" + path, content, size, contentType(path)));
             var model = build(name, prefix, contents);
             transaction.executeWithoutResult(status -> {
@@ -122,8 +136,9 @@ public class RobotModelService {
         var params = paramsFrom(settings, structure);
         var arm = params.validateAgainst(structure);
         for (var link : structure.links()) {
-            if (!link.hasCollision()) {
-                warnings.add("Link " + link.name() + " has no collision geometry; collisions with it are not checked");
+            // frames (world, flange, tool0...) have no geometry at all: that is normal
+            if (link.hasVisual() && !link.hasCollision()) {
+                warnings.add("Link " + link.name() + " has a visual mesh but no collision geometry; collisions with it are not checked");
             }
         }
         for (var joint : structure.joints()) {
@@ -161,14 +176,6 @@ public class RobotModelService {
         var d = SimParams.defaults(structure);
         var base = s.get("base_link") instanceof String b ? b : d.baseLink();
         var tip = s.get("tip_link") instanceof String t ? t : (base.equals(d.baseLink()) ? d.tipLink() : structure.guessTip(base));
-        var obstacles = new ArrayList<SimParams.Obstacle>();
-        if (s.get("obstacles") instanceof List<?> list) {
-            for (var item : list) {
-                if (item instanceof Map<?, ?> o) {
-                    obstacles.add(new SimParams.Obstacle(String.valueOf(o.get("name")), numbers(o.get("size")), numbers(o.get("position"))));
-                }
-            }
-        }
         var allowed = new ArrayList<List<String>>();
         if (s.get("allowed_collisions") instanceof List<?> pairs) {
             for (var pair : pairs) {
@@ -181,8 +188,7 @@ public class RobotModelService {
                 s.containsKey("tcp_offset") ? numbers(s.get("tcp_offset")) : d.tcpOffset(),
                 s.containsKey("home_pose") ? numbers(s.get("home_pose")) : null,
                 s.get("max_acceleration") instanceof Number n ? n.doubleValue() : d.maxAcceleration(),
-                s.get("floor") instanceof Boolean f ? f : d.floor(),
-                obstacles, allowed);
+                allowed);
     }
 
     private static List<Double> numbers(Object value) {
@@ -227,9 +233,16 @@ public class RobotModelService {
     @Transactional
     public void delete(Long id) {
         var model = find(id);
-        if (robotRepository.existsByModelId(id)) {
-            throw new ConflictException("Model " + model.getName() + " is used by a robot; remove that robot first");
-        }
+        robotRepository.findByModelId(id).ifPresent(robot -> {
+            if (runRepository.existsByRobotIdAndStatusIn(robot.getId(), EnumSet.of(MissionStatus.QUEUED, MissionStatus.RUNNING))) {
+                throw new ConflictException(model.getName() + " is running a task; cancel it first");
+            }
+            // keep the robot row for the run history, detached from the model
+            robot.setModelId(null);
+            robot.setEnabled(false);
+            robot.setBaseUrl(null);
+            robotRepository.saveAndFlush(robot);
+        });
         repository.delete(model);
         auditService.record("MODEL_DELETED", "robot_model", id, model.getName());
         objectStore.removePrefix(model.getStorageKey());
@@ -250,14 +263,26 @@ public class RobotModelService {
     }
 
     /**
-     * The zip the simulation runtime loads: armops-model.json (params),
-     * model.urdf (normalised) and every mesh the URDF uses.
+     * The zip the simulation runtime loads: armops-model.json (params + scene),
+     * model.urdf (normalised), every mesh the URDF uses, and the scene's meshes
+     * under scene/.
      */
-    public byte[] runtimeBundle(Long id) {
+    public byte[] runtimeBundle(Long id, SceneBundle scene) {
         var model = transaction.execute(status -> find(id));
         var params = new LinkedHashMap<String, Object>(objectMapper.convertValue(params(model), new TypeReference<Map<String, Object>>() {}));
         params.put("name", model.getName());
         params.put("modelId", model.getId());
+        var sceneJson = objectMapper.convertValue(scene.data(), new TypeReference<Map<String, Object>>() {});
+        var objects = scene.data().objects().stream().map(o -> {
+            var object = objectMapper.convertValue(o, new TypeReference<Map<String, Object>>() {});
+            if (o.mesh() != null) {
+                object.put("mesh", "scene/" + o.mesh());
+            }
+            return object;
+        }).toList();
+        sceneJson.put("objects", objects);
+        sceneJson.put("name", scene.name());
+        params.put("scene", sceneJson);
         var meshes = new LinkedHashSet<String>();
         structure(model).links().forEach(link -> meshes.addAll(link.meshes()));
         var out = new ByteArrayOutputStream();
@@ -273,6 +298,10 @@ public class RobotModelService {
                 }
                 zip.putNextEntry(new ZipEntry(mesh));
                 zip.write(bytes);
+            }
+            for (var file : scene.files().entrySet()) {
+                zip.putNextEntry(new ZipEntry("scene/" + file.getKey()));
+                zip.write(file.getValue());
             }
         } catch (IOException ex) {
             throw new IllegalStateException(ex);

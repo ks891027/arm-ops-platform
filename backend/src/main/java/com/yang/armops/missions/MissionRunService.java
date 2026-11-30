@@ -32,6 +32,7 @@ import com.yang.armops.poses.PoseRepository;
 import com.yang.armops.programs.Program;
 import com.yang.armops.programs.ProgramParser;
 import com.yang.armops.programs.ProgramPoses;
+import com.yang.armops.programs.SavedPose;
 import com.yang.armops.robots.Robot;
 
 import java.util.ArrayList;
@@ -80,6 +81,12 @@ public class MissionRunService {
 
     @Transactional
     public MissionRunDto start(Long missionId, Long robotId) {
+        return start(missionId, robotId, null);
+    }
+
+    /** @param comparisonId set when a multi-arm comparison starts the run */
+    @Transactional
+    public MissionRunDto start(Long missionId, Long robotId, Long comparisonId) {
         var mission = missionService.find(missionId);
         var robot = robotService.find(robotId);
         if (!robot.isEnabled()) {
@@ -103,6 +110,9 @@ public class MissionRunService {
         }
 
         var run = new MissionRun(mission, robot, CurrentUser.id());
+        run.setSceneId(robot.getSceneId());
+        run.setComparisonId(comparisonId);
+        robot.setLastUsedAt(Instant.now());
         try {
             runRepository.saveAndFlush(run);
         } catch (DataIntegrityViolationException ex) {
@@ -149,9 +159,9 @@ public class MissionRunService {
         run.transitionTo(MissionStatus.RUNNING, null);
         var mission = missionService.find(run.getMission().getId());
         var program = mission.getProgram() != null ? parse(mission.getProgram()) : fromSteps(mission);
-        var poses = new HashMap<Long, List<Double>>();
+        var poses = new HashMap<Long, SavedPose>();
         for (var poseId : ProgramPoses.referenced(program)) {
-            poseRepository.findById(poseId).ifPresent(p -> poses.put(poseId, p.getJoints()));
+            poseRepository.findById(poseId).ifPresent(p -> poses.put(poseId, new SavedPose(p.getName(), p.getJoints(), p.getTcp())));
         }
         publishChange(run);
         return Optional.of(new RunPlan(runId, run.getRobot().toEndpoint(), program, poses, home(run.getRobot())));
@@ -215,15 +225,15 @@ public class MissionRunService {
         for (var step : mission.getSteps()) {
             var id = "step-" + step.getStepOrder();
             body.add(new Program.SetSpeed(id, new Program.Num(step.getSpeed() == Speed.HIGH ? 30 : 10)));
-            body.add(new Program.MoveSavedPose(id, step.getPose().getId(), MotionType.PTP));
+            body.add(new Program.MoveSavedPose(id, step.getPose().getId(), false, MotionType.PTP));
         }
         return new Program(body);
     }
 
-    /** Simulated robots have a home pose from their model; real robots have none here. */
+    /** Home pose from the robot model (zeros clamped into the limits when none is set). */
     private List<Double> home(Robot robot) {
         if (robot.getModelId() == null) {
-            return null;
+            return null; // a robot without a model (API / tests): no home, no joint count
         }
         var model = modelService.find(robot.getModelId());
         var params = modelService.params(model);
