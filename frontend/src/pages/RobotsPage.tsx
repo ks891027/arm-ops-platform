@@ -1,5 +1,19 @@
-import { useState, type FormEvent } from "react";
-import { api, can, deg, time, type Page, type Robot, type RobotEvent, type User } from "../api";
+import { lazy, Suspense, useEffect, useState, type FormEvent } from "react";
+import { api, can, deg, time, type Page, type Robot, type RobotEvent, type RobotModel, type User } from "../api";
+const RobotViewer = lazy(() => import("../components/RobotViewer"));
+
+/** Live 3D view of a simulated robot (its model gives the joint names). */
+function SimView({ robot }: { robot: Robot }) {
+  const [model, setModel] = useState<RobotModel | null>(null);
+  useEffect(() => { api<RobotModel>(`/api/robot-models/${robot.modelId}`).then(setModel).catch(() => {}); }, [robot.modelId]);
+  if (!model) return null;
+  return (
+    <Suspense fallback={<p className="muted">載入 3D…</p>}>
+      <RobotViewer modelId={model.id} jointNames={model.armJoints.map((j) => j.name)} params={model.params}
+        jointValues={robot.live?.joints?.length ? robot.live.joints : model.params.homePose} height={220} />
+    </Suspense>
+  );
+}
 
 function statusClass(robot: Robot) {
   const live = robot.live;
@@ -28,7 +42,8 @@ export default function RobotsPage({ user, robots, onChanged }: { user: User; ro
                 {robot.live?.online ? robot.live.armStatus || "unknown" : "OFFLINE"}
               </span>
             </div>
-            <p className="muted mono">{robot.baseUrl}</p>
+            <p className="muted mono">{robot.modelId ? "模擬 · " : ""}{robot.baseUrl}</p>
+            {robot.modelId && robot.enabled && <SimView robot={robot} />}
             {robot.live?.online ? (
               <p className="mono">{robot.live.joints.map((j) => deg(j).toFixed(1) + "°").join("  ")}</p>
             ) : (

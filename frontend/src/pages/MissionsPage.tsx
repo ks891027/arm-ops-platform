@@ -1,7 +1,9 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { api, can, type Mission, type Pose, type Robot, type Speed, type User } from "../api";
 
-export default function MissionsPage({ user, robots, onStarted }: { user: User; robots: Robot[]; onStarted: () => void }) {
+export default function MissionsPage({ user, robots, onStarted, onEditProgram }: {
+  user: User; robots: Robot[]; onStarted: () => void; onEditProgram: (missionId: number | null) => void;
+}) {
   const [missions, setMissions] = useState<Mission[]>([]);
   const [poses, setPoses] = useState<Pose[]>([]);
   const [robotFor, setRobotFor] = useState<Record<number, number>>({});
@@ -24,15 +26,39 @@ export default function MissionsPage({ user, robots, onStarted }: { user: User; 
     }
   }
 
+  async function remove(mission: Mission) {
+    if (!confirm(`刪除 ${mission.name}？`)) return;
+    try {
+      await api(`/api/missions/${mission.id}`, { method: "DELETE" });
+      await load();
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
+
   return (
     <section>
       {error && <p className="error">{error}</p>}
+      {can.operate(user) && (
+        <div className="card row">
+          <span className="muted">用積木拼出任務：移動、迴圈、變數、條件、夾爪，在模擬手臂上直接執行。</span>
+          <button className="primary" onClick={() => onEditProgram(null)}>＋ 新增積木程式</button>
+        </div>
+      )}
       <div className="grid">
         {missions.map((m) => (
           <div key={m.id} className="card">
-            <h3>{m.name}</h3>
+            <div className="row">
+              <h3>{m.name}</h3>
+              <span className="badge">{m.kind === "program" ? "積木程式" : "姿態清單"}</span>
+            </div>
             {m.description && <p className="muted">{m.description}</p>}
-            <ol>{m.steps.map((s) => <li key={s.order}>{s.poseName} <span className="muted">({s.speed})</span></li>)}</ol>
+            {m.kind === "steps"
+              ? <ol>{m.steps.map((s) => <li key={s.order}>{s.poseName} <span className="muted">({s.speed})</span></li>)}</ol>
+              : <div className="row" style={{ justifyContent: "flex-start" }}>
+                  <button onClick={() => onEditProgram(m.id)}>{can.operate(user) ? "編輯積木" : "檢視積木"}</button>
+                  {can.operate(user) && <button onClick={() => void remove(m)}>刪除</button>}
+                </div>}
             {can.operate(user) && (
               <div className="row">
                 <select value={robotFor[m.id] ?? robots[0]?.id ?? ""}

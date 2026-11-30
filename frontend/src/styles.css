@@ -42,3 +42,29 @@ tbody tr { cursor: default; }
 .badge.ok, .badge.succeeded { background: var(--ok-soft); color: var(--ok); }
 .badge.busy, .badge.running, .badge.queued { background: var(--busy-soft); color: var(--busy); }
 .badge.bad, .badge.failed, .badge.canceled { background: var(--bad-soft); color: var(--bad); }
+
+/* ---------- models, viewer, block editor ---------- */
+.clickable { cursor: pointer; }
+.selected-card { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent) inset; }
+.warn { color: var(--busy); }
+.viewer { position: relative; border-radius: 10px; overflow: hidden;
+  background: linear-gradient(180deg, var(--bg), var(--card)); }
+.viewer-note { position: absolute; left: 12px; top: 10px; font-size: 13px; color: var(--muted); }
+.model-grid { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 20px; }
+@media (max-width: 960px) { .model-grid { grid-template-columns: 1fr; } }
+.slider-row { display: grid; grid-template-columns: 120px 1fr 64px; gap: 8px; align-items: center; }
+.slider-row input[type=range] { padding: 0; }
+.form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 8px 0; }
+label.check { display: flex; flex-direction: row; align-items: center; gap: 6px; color: var(--text); }
+.obstacle-row { display: grid; grid-template-columns: 1.4fr repeat(6, 1fr) auto; gap: 4px; margin-bottom: 4px; }
+.obstacle-row input { padding: 4px 6px; min-width: 0; }
+ul.warnings { margin: 0; padding-left: 18px; color: var(--busy); font-size: 13px; }
+.editor-grid { display: grid; grid-template-columns: minmax(0, 1fr) 420px; gap: 16px; }
+@media (max-width: 1100px) { .editor-grid { grid-template-columns: 1fr; } }
+.blockly-host { padding: 0; overflow: hidden; }
+.blockly-area { height: 72vh; min-height: 480px; width: 100%; }
+.editor-side { display: grid; gap: 16px; align-content: start; }
+.console { max-height: 240px; overflow-y: auto; font-size: 13px; }
+.console h3 { position: sticky; top: 0; background: var(--card); }
+.joints input, .form-grid input, .form-grid select, .editor-side select { width: 100%; min-width: 0; }
+.form-grid input[type=checkbox] { width: auto; }

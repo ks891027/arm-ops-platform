@@ -5,18 +5,40 @@ export type Speed = "LOW" | "HIGH";
 export type RunStatus = "QUEUED" | "RUNNING" | "SUCCEEDED" | "FAILED" | "CANCELED";
 
 export interface User { id: number; name: string; email: string; role: Role }
+export type Motion = "PTP" | "LIN" | "FREE";
+export interface TcpPose { xyz: number[]; rpy: number[] }
 export interface LiveState {
   robotId: number; online: boolean; armStatus: string | null; joints: number[];
-  error: string | null; updatedAt: string;
+  tcp: TcpPose | null; io: Record<string, number>; error: string | null; updatedAt: string;
 }
-export interface Robot { id: number; name: string; baseUrl: string; enabled: boolean; live: LiveState | null }
+export interface Robot { id: number; name: string; baseUrl: string; enabled: boolean; modelId: number | null; live: LiveState | null }
+
+export interface Obstacle { name: string; size: number[]; position: number[] }
+/** Units: metres and radians (the UI shows mm and degrees). */
+export interface SimParams {
+  baseLink: string; tipLink: string; tcpOffset: number[]; homePose: number[] | null;
+  maxAcceleration: number; floor: boolean; obstacles: Obstacle[]; allowedCollisions: string[][];
+}
+export interface ArmJoint { name: string; type: string; lower: number | null; upper: number | null; velocity: number | null }
+export interface UrdfLink { name: string; hasVisual: boolean; hasCollision: boolean; meshes: string[] }
+export interface RobotModel {
+  id: number; name: string; robotName: string; urdfPath: string; fileCount: number; sizeBytes: number;
+  warnings: string[]; params: SimParams; armJoints: ArmJoint[];
+  structure: { robotName: string; links: UrdfLink[]; joints: { name: string; type: string; parent: string; child: string }[] };
+  createdAt: string; updatedAt: string;
+}
+export interface RuntimeSlot { url: string; robotId: number | null; robotName: string | null; modelId: number | null }
+export interface RunLog { id: number; runId: number; blockId: string | null; level: string; message: string; createdAt: string }
 export interface RobotEvent { id: number; robotId: number; status: string; previousStatus: string | null; createdAt: string }
 export interface Pose { id: number; name: string; joints: number[]; createdAt: string }
 export interface MissionStep { order: number; poseId: number; poseName: string; speed: Speed }
-export interface Mission { id: number; name: string; description: string | null; steps: MissionStep[]; createdAt: string }
+export interface Mission {
+  id: number; name: string; description: string | null; kind: "steps" | "program"; steps: MissionStep[];
+  program: unknown | null; workspace: object | null; createdAt: string; updatedAt: string | null;
+}
 export interface Run {
   id: number; missionId: number; missionName: string; robotId: number; robotName: string;
-  status: RunStatus; currentStep: number | null; totalSteps: number; message: string | null;
+  status: RunStatus; currentStep: number | null; totalSteps: number; currentBlock: string | null; message: string | null;
   requestedBy: number | null; createdAt: string | null; startedAt: string | null; finishedAt: string | null;
 }
 export interface Attachment { id: number; runId: number; filename: string; contentType: string; sizeBytes: number; createdAt: string }
@@ -44,7 +66,7 @@ export const tokenStore = {
 };
 
 export class ApiError extends Error {
-  constructor(public status: number, message: string) { super(message); }
+  constructor(public status: number, message: string, public blockId?: string) { super(message); }
 }
 
 type Options = Omit<RequestInit, "body"> & { json?: unknown; body?: BodyInit };
@@ -60,21 +82,26 @@ export async function api<T>(path: string, options: Options = {}): Promise<T> {
   }
   const response = await fetch(path, { ...options, headers, body });
   if (!response.ok) {
-    throw new ApiError(response.status, await errorMessage(response));
+    const { message, blockId } = await errorDetails(response);
+    throw new ApiError(response.status, message, blockId);
   }
   if (response.status === 204) return undefined as T;
   return (await response.json()) as T;
 }
 
-async function errorMessage(response: Response): Promise<string> {
+async function errorDetails(response: Response): Promise<{ message: string; blockId?: string }> {
   try {
     const data = await response.json();
-    if (typeof data.error === "string") return data.error;
+    if (typeof data.error === "string") return { message: data.error, blockId: data.blockId };
     // validation errors: {"field": "message", ...}
-    return Object.entries(data).map(([field, msg]) => `${field}: ${msg}`).join("; ");
+    return { message: Object.entries(data).map(([field, msg]) => `${field}: ${msg}`).join("; ") };
   } catch {
-    return `${response.status} ${response.statusText}`;
+    return { message: `${response.status} ${response.statusText}` };
   }
+}
+
+async function errorMessage(response: Response): Promise<string> {
+  return (await errorDetails(response)).message;
 }
 
 /** Downloads need the Authorization header, so fetch the blob and hand it to the browser. */
