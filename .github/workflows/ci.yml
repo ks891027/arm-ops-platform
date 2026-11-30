@@ -46,9 +46,20 @@ jobs:
       - run: python -m unittest -v
         working-directory: mock-robot
 
+  sim-runtime:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"   # same as ROS 2 Humble
+      # URDF parsing and MoveIt config generation are pure Python and run without ROS
+      - run: python -m unittest discover -s tests -t . -v
+        working-directory: sim-runtime
+
   images:
     runs-on: ubuntu-latest
-    needs: [backend, frontend, mock-robot]
+    needs: [backend, frontend, mock-robot, sim-runtime]
     steps:
       - uses: actions/checkout@v4
       - name: Build all images

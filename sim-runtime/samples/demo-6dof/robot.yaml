@@ -1,0 +1,6 @@
+# Optional parameters read on upload; everything can be changed later in the UI.
+urdf: demo_6dof.urdf
+base_link: base_link
+tip_link: link6
+tcp_offset: [0, 0, 0.10, 0, 0, 0]     # tool centre point from tip_link, metres / radians
+home_pose: [0, 0.6, 1.2, 1.3416, 0, 0]  # radians, one per arm joint (tool points straight down)
