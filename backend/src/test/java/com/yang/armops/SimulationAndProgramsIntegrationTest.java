@@ -408,6 +408,9 @@ class SimulationAndProgramsIntegrationTest {
     }
 
     private long startRun(long missionId, long robotId) throws Exception {
+        // The poller reports the arm state every 50 ms; right after a previous run or move the
+        // last report can still say "executing", and starting would be refused as busy.
+        waitUntil(() -> !liveStatus(robotId).matches("(executing|loading).*"));
         var result = mvc.perform(auth(post("/api/missions/" + missionId + "/runs")).contentType(MediaType.APPLICATION_JSON)
                 .content("{\"robotId\":" + robotId + "}"));
         return read(result.andExpect(status().isAccepted())).get("id").asLong();
