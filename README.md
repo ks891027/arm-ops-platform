@@ -127,7 +127,6 @@ cd sim-runtime && python3 -m unittest discover -s tests -t .  # URDF、場景與
 |---|---|---|
 | Pull request、推送至 main | `.github/workflows/ci.yml` | 後端測試、前端建置、sim-runtime 測試、建置所有映像 |
 | 推送版本標籤（`v*.*.*`） | `.github/workflows/release.yml` | 執行 CI → 建置 linux/amd64 + linux/arm64 映像並推送至 GHCR → 建立 GitHub Release |
-| 每週 | `.github/dependabot.yml` | 檢查 Maven、npm、Docker 基底映像與 Actions 更新 |
 
 發佈新版本：
 
