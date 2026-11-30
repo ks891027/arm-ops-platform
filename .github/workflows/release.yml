@@ -36,7 +36,7 @@ jobs:
       - name: Image name (registry names must be lower case)
         id: name
         run: echo "image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/arm-ops-${{ matrix.service }}" >> "$GITHUB_OUTPUT"
-      - uses: docker/metadata-action@v5
+      - uses: docker/metadata-action@v6
         id: meta
         with:
           images: ${{ steps.name.outputs.image }}
