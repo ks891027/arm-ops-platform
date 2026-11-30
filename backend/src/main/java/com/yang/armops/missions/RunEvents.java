@@ -13,4 +13,7 @@ public final class RunEvents {
 
     public record RunChanged(MissionRunDto run) {
     }
+
+    public record RunLogged(RunLogDto log) {
+    }
 }

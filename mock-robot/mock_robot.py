@@ -165,6 +165,7 @@ def parse_target(body):
 def make_handler(arm, name):
     class Handler(BaseHTTPRequestHandler):
         server_version = "mock-web-console/1.0"
+        protocol_version = "HTTP/1.1"   # keep-alive, like the real web_console
 
         def do_GET(self):
             if self.path == "/api/state":

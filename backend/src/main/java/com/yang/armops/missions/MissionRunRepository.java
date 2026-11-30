@@ -18,4 +18,6 @@ public interface MissionRunRepository extends JpaRepository<MissionRun, Long> {
     boolean existsByRobotIdAndStatusIn(Long robotId, Collection<MissionStatus> statuses);
 
     List<MissionRun> findByStatusIn(Collection<MissionStatus> statuses);
+
+    boolean existsByMissionId(Long missionId);
 }

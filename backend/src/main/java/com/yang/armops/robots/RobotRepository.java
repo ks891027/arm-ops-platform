@@ -8,4 +8,8 @@ public interface RobotRepository extends JpaRepository<Robot, Long> {
     List<Robot> findByEnabledTrue();
 
     boolean existsByName(String name);
+
+    boolean existsByModelId(Long modelId);
+
+    List<Robot> findByEnabledTrueAndModelIdIsNotNull();
 }

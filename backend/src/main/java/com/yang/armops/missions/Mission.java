@@ -9,7 +9,10 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 
-/** A reusable recipe: an ordered list of poses to visit. */
+/**
+ * A reusable task. Either a list of poses to visit (steps, the original
+ * format) or a block program built in the Blockly editor (program).
+ */
 @Entity
 @Table(name = "missions")
 @Getter
@@ -28,6 +31,16 @@ public class Mission {
 
     @Column(name = "created_at", insertable = false, updatable = false)
     private Instant createdAt;
+
+    /** Compiled program JSON (see programs.Program); null for step missions. */
+    @Lob
+    private String program;
+
+    /** Blockly workspace JSON, stored as-is so the editor can reopen the program. */
+    @Lob
+    private String workspace;
+
+    private Instant updatedAt;
 
     @OneToMany(mappedBy = "mission", cascade = CascadeType.ALL, orphanRemoval = true)
     @OrderBy("stepOrder ASC")

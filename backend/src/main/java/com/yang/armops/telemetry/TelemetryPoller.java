@@ -7,7 +7,9 @@ import com.yang.armops.robots.RobotLiveState;
 import com.yang.armops.robots.RobotRepository;
 import com.yang.armops.robots.RobotService;
 import com.yang.armops.robots.RobotStateRegistry;
+import com.yang.armops.models.SimulationService;
 import io.micrometer.core.instrument.Gauge;
+import org.springframework.context.annotation.Lazy;
 import io.micrometer.core.instrument.MeterRegistry;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
@@ -36,10 +38,13 @@ public class TelemetryPoller implements SchedulingConfigurer {
     private final RobotGateway gateway;
     private final RobotStateRegistry registry;
     private final SimpMessagingTemplate messaging;
+    private final SimulationService simulationService;
 
     public TelemetryPoller(TelemetryProperties properties, RobotRepository robotRepository,
                            RobotService robotService, RobotGateway gateway, RobotStateRegistry registry,
-                           SimpMessagingTemplate messaging, MeterRegistry meterRegistry) {
+                           SimpMessagingTemplate messaging, MeterRegistry meterRegistry,
+                           @Lazy SimulationService simulationService) {
+        this.simulationService = simulationService;
         this.properties = properties;
         this.robotRepository = robotRepository;
         this.robotService = robotService;
@@ -59,14 +64,17 @@ public class TelemetryPoller implements SchedulingConfigurer {
     void pollAll() {
         for (Robot robot : robotRepository.findByEnabledTrue()) {
             try {
-                poll(robot.toEndpoint());
+                var state = poll(robot.toEndpoint());
+                if (robot.getModelId() != null && state.online() && "unloaded:".equals(state.armStatus())) {
+                    simulationService.recoverIfUnloaded(robot.getId());
+                }
             } catch (RuntimeException ex) {
                 log.error("Polling {} failed", robot.getName(), ex);
             }
         }
     }
 
-    void poll(RobotEndpoint robot) {
+    RobotLiveState poll(RobotEndpoint robot) {
         RobotLiveState next;
         try {
             next = RobotLiveState.online(robot.id(), gateway.fetchState(robot));
@@ -85,5 +93,6 @@ public class TelemetryPoller implements SchedulingConfigurer {
         }
         registry.put(next);
         messaging.convertAndSend("/topic/robots/" + robot.id(), next);
+        return next;
     }
 }

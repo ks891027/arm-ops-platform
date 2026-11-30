@@ -25,6 +25,9 @@ public class Robot {
 
     private boolean enabled = true;
 
+    /** Set for simulated robots: the model the simulation runtime at baseUrl runs. */
+    private Long modelId;
+
     @Column(name = "created_at", insertable = false, updatable = false)
     private Instant createdAt;
 

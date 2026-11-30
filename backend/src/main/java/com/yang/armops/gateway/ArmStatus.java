@@ -18,9 +18,14 @@ public record ArmStatus(String state, String detail, String raw) {
                 : new ArmStatus(raw.substring(0, colon).trim(), raw.substring(colon + 1).trim(), raw);
     }
 
-    /** Moving, or paused in the middle of a task. web_console refuses new motions in these states. */
+    /** Moving, paused mid-task, or (simulator) loading a model: no new motion is accepted. */
     public boolean isBusy() {
-        return state.equals("executing") || state.equals("paused");
+        return state.equals("executing") || state.equals("paused") || state.equals("loading");
+    }
+
+    /** Simulation runtime without a usable robot model (just restarted, or the model failed to load). */
+    public boolean hasNoModel() {
+        return state.equals("unloaded") || (state.equals("failed") && detail.equals("model_error"));
     }
 
     public boolean isFailed() {

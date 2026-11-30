@@ -15,6 +15,8 @@ import java.io.IOException;
 import java.net.http.HttpClient;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.function.Supplier;
 
@@ -22,14 +24,17 @@ import java.util.function.Supplier;
  * Talks to the arm_interface web_console node over its JSON HTTP API:
  *
  * <pre>
- * GET  /api/state         joints.positions, arm_status.value
+ * GET  /api/state         joints.positions, arm_status.value (+ tcp, motion, io on the simulator)
  * POST /api/plan          {"joints": [6 rad], "speed": "low"|"high"} -> {"preview_id": ...}
  * POST /api/execute       {"preview_id": ...}  (publishes /arm_control joint_target)
  * POST /api/arm_control   {"state": "cancel"}
+ * POST /api/io            {"pin": ..., "state": 0|1}
  * </pre>
  *
- * Errors come back as {"ok": false, "error": "..."} with 4xx (409 busy,
- * 422 collision on the path, ...). The mock robot speaks the same protocol.
+ * The simulation runtime (sim-runtime/) speaks the same protocol and adds
+ * {@code "type": "pose"|"relative"}, {@code "motion": "LIN"|"FREE"}, a motion id
+ * on execute, and POST /api/model to load a robot. Errors come back as
+ * {"ok": false, "error": "..."} with 4xx (409 busy, 422 unreachable or blocked...).
  */
 @Component
 public class WebConsoleRobotGateway implements RobotGateway {
@@ -56,11 +61,7 @@ public class WebConsoleRobotGateway implements RobotGateway {
 
     @Override
     public RobotSnapshot fetchState(RobotEndpoint robot) {
-        var body = call(robot, () -> restClient.get()
-                .uri(robot.baseUrl() + "/api/state")
-                .retrieve()
-                .onStatus(HttpStatusCode::isError, (req, res) -> { throw error(robot, res.getStatusCode(), res.getBody().readAllBytes()); })
-                .body(JsonNode.class));
+        var body = get(robot, "/api/state");
 
         var joints = new ArrayList<Double>();
         var positions = body.path("joints").path("positions");
@@ -69,22 +70,122 @@ public class WebConsoleRobotGateway implements RobotGateway {
         }
         var age = body.path("joints").path("age");
         var status = ArmStatus.parse(body.path("arm_status").path("value").asText(""));
-        return new RobotSnapshot(joints, status, age.isNumber() ? age.asDouble() : null);
+
+        TcpPose tcp = null;
+        if (body.path("tcp").path("xyz").isArray()) {
+            tcp = new TcpPose(doubles(body.path("tcp").path("xyz")), doubles(body.path("tcp").path("rpy")));
+        }
+        MotionInfo motion = null;
+        if (body.path("motion").path("id").isNumber()) {
+            var m = body.path("motion");
+            motion = new MotionInfo(m.path("id").asLong(), m.path("status").asText(""), m.path("detail").asText(""));
+        }
+        var io = new LinkedHashMap<String, Integer>();
+        body.path("io").path("pins").fields().forEachRemaining(e -> {
+            if (e.getValue().isInt()) {
+                io.put(e.getKey(), e.getValue().asInt());
+            }
+        });
+        return new RobotSnapshot(joints, status, age.isNumber() ? age.asDouble() : null, tcp, motion, io);
     }
 
     @Override
-    public void startMove(RobotEndpoint robot, JointTarget target) {
-        var plan = post(robot, "/api/plan", Map.of("joints", target.joints(), "speed", target.speed().wireValue()));
+    public MoveHandle startMove(RobotEndpoint robot, MotionCommand command) {
+        var plan = retryOnce(robot, () -> post(robot, "/api/plan", planBody(command)));
         var previewId = plan.path("preview_id").asText(null);
         if (previewId == null) {
             throw new RobotCommandRejectedException(robot.name() + ": plan response has no preview_id");
         }
-        post(robot, "/api/execute", Map.of("preview_id", previewId));
+        var executed = post(robot, "/api/execute", Map.of("preview_id", previewId));
+        var motionId = executed.path("motion_id");
+        return motionId.isNumber() ? new MoveHandle(motionId.asLong()) : MoveHandle.NONE;
+    }
+
+    /**
+     * Joint moves keep the plain web_console format (joints + speed) so real
+     * arms understand them; the simulator also reads type, motion and velocity.
+     */
+    static Map<String, Object> planBody(MotionCommand command) {
+        var body = new LinkedHashMap<String, Object>();
+        body.put("motion", command.motion().name());
+        body.put("velocity", command.velocity());
+        body.put("speed", command.velocity() > 0.2 ? "high" : "low");
+        switch (command) {
+            case MotionCommand.JointMove move -> {
+                body.put("type", "joint");
+                body.put("joints", move.joints());
+            }
+            case MotionCommand.PoseMove move -> {
+                body.put("type", "pose");
+                body.put("pose", Map.of("xyz", move.xyz(), "rpy", move.rpy()));
+            }
+            case MotionCommand.RelativeMove move -> {
+                body.put("type", "relative");
+                body.put("offset", Map.of("xyz", move.xyz(), "rpy", move.rpy()));
+            }
+        }
+        return body;
+    }
+
+    @Override
+    public void setIo(RobotEndpoint robot, String pin, int state) {
+        retryOnce(robot, () -> post(robot, "/api/io", Map.of("pin", pin, "state", state)));
+    }
+
+    @Override
+    public void loadModel(RobotEndpoint robot, byte[] bundleZip) {
+        call(robot, () -> restClient.post()
+                .uri(robot.baseUrl() + "/api/model")
+                .contentType(MediaType.valueOf("application/zip"))
+                .body(bundleZip)
+                .retrieve()
+                .onStatus(HttpStatusCode::isError, (req, res) -> { throw error(robot, res.getStatusCode(), res.getBody().readAllBytes()); })
+                .body(JsonNode.class));
+    }
+
+    @Override
+    public JsonNode modelStatus(RobotEndpoint robot) {
+        return get(robot, "/api/model");
+    }
+
+    /**
+     * One retry for requests that are safe to repeat (reading state, planning,
+     * setting a pin, cancelling): a pooled keep-alive connection the robot
+     * already closed fails once, a fresh one then works. Never used for
+     * /api/execute, where a repeat could start the motion twice.
+     */
+    private static <T> T retryOnce(RobotEndpoint robot, Supplier<T> request) {
+        try {
+            return request.get();
+        } catch (RobotUnreachableException ex) {
+            if (!(ex.getCause() instanceof ResourceAccessException)) {
+                throw ex;   // the robot answered with 5xx: repeating will not help
+            }
+            return request.get();
+        }
+    }
+
+    private JsonNode get(RobotEndpoint robot, String path) {
+        return retryOnce(robot, () -> rawGet(robot, path));
+    }
+
+    private JsonNode rawGet(RobotEndpoint robot, String path) {
+        return call(robot, () -> restClient.get()
+                .uri(robot.baseUrl() + path)
+                .retrieve()
+                .onStatus(HttpStatusCode::isError, (req, res) -> { throw error(robot, res.getStatusCode(), res.getBody().readAllBytes()); })
+                .body(JsonNode.class));
+    }
+
+    private static List<Double> doubles(JsonNode array) {
+        var values = new ArrayList<Double>();
+        array.forEach(v -> values.add(v.asDouble()));
+        return values;
     }
 
     @Override
     public void cancel(RobotEndpoint robot) {
-        post(robot, "/api/arm_control", Map.of("state", "cancel"));
+        retryOnce(robot, () -> post(robot, "/api/arm_control", Map.of("state", "cancel")));
     }
 
     private JsonNode post(RobotEndpoint robot, String path, Object payload) {

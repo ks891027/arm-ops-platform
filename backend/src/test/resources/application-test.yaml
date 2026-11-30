@@ -9,3 +9,5 @@ app:
     step-timeout: 5s
     start-grace: 500ms
     joint-tolerance: 0.01
+  simulation:
+    runtimes: [http://sim-test-1:8090, http://sim-test-2:8090, http://sim-test-3:8090]

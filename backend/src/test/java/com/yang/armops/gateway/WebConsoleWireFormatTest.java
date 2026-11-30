@@ -48,6 +48,53 @@ class WebConsoleWireFormatTest {
         server.stop(0);
     }
 
+    /**
+     * A keep-alive connection the robot already closed: the first attempt gets
+     * no response at all. Safe requests are retried once; execute is not.
+     */
+    @Test
+    void safeRequestsAreRetriedOnceAfterAClosedConnection() throws Exception {
+        try (var socket = new java.net.ServerSocket(0, 50, java.net.InetAddress.getLoopbackAddress())) {
+            var requests = new java.util.concurrent.atomic.AtomicInteger();
+            var serverThread = new Thread(() -> {
+                try {
+                    for (int i = 0; i < 2; i++) {
+                        try (var client = socket.accept()) {
+                            var in = new java.io.BufferedReader(new java.io.InputStreamReader(client.getInputStream()));
+                            var line = in.readLine();
+                            requests.incrementAndGet();
+                            if (i == 0) {
+                                continue;   // close without answering
+                            }
+                            var length = 0;
+                            while ((line = in.readLine()) != null && !line.isEmpty()) {
+                                if (line.toLowerCase().startsWith("content-length:")) {
+                                    length = Integer.parseInt(line.substring(15).trim());
+                                }
+                            }
+                            for (int k = 0; k < length; k++) {
+                                in.read();
+                            }
+                            var body = "{\"ok\":true}";
+                            client.getOutputStream().write(("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                                    + "Content-Length: " + body.length() + "\r\nConnection: close\r\n\r\n" + body)
+                                    .getBytes(StandardCharsets.UTF_8));
+                        }
+                    }
+                } catch (IOException ignored) {
+                }
+            });
+            serverThread.start();
+            var gateway = new WebConsoleRobotGateway(RestClient.builder(), new ObjectMapper());
+            var arm = new RobotEndpoint(1L, "arm", "http://127.0.0.1:" + socket.getLocalPort());
+
+            gateway.setIo(arm, "tool", 1);
+
+            assertThat(requests.get()).isEqualTo(2);
+            serverThread.join(2000);
+        }
+    }
+
     @Test
     void postsCarryContentLengthAndAJsonBody() {
         var gateway = new WebConsoleRobotGateway(RestClient.builder(), new ObjectMapper());

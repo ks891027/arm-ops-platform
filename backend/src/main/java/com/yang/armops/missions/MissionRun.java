@@ -33,6 +33,10 @@ public class MissionRun {
     @Setter
     private Integer currentStep;
 
+    /** Block the program is executing (or failed on), for highlighting in the editor. */
+    @Setter
+    private String currentBlock;
+
     private int totalSteps;
 
     private String message;
