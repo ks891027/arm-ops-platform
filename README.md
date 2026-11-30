@@ -43,13 +43,22 @@ React（Blockly、three.js）──REST / WebSocket──▶ Spring Boot ──H
 ```bash
 git clone https://github.com/ks891027/arm-ops-platform.git
 cd arm-ops-platform
-cp .env.example .env      # 設定密碼；JWT_SECRET 可用 openssl rand -base64 48 產生
-docker compose up --build # 首次建置需下載 ROS 2 / MoveIt，約 10–20 分鐘
+cp .env.example .env
+sed -i.bak "s|^JWT_SECRET=.*|JWT_SECRET=$(openssl rand -base64 48)|" .env && rm .env.bak   # 產生 JWT 金鑰；其他密碼請於 .env 中修改
 ```
 
-開啟 <http://localhost:8080>，以 `admin@armops.local` 與 `.env` 中的 `ADMIN_PASSWORD` 登入。
+接著擇一啟動：
 
-也可以直接使用已發佈的映像（不需建置），見 [CI/CD](#cicd)。
+```bash
+# 方式一：使用已發佈的映像（不需建置，下載約 3 GB）
+ARMOPS_IMAGE_PREFIX=ghcr.io/ks891027/arm-ops ARMOPS_VERSION=0.1.0 \
+  docker compose -f docker-compose.yml -f deploy/docker-compose.ghcr.yml up -d --no-build
+
+# 方式二：從原始碼建置（首次需下載 ROS 2 / MoveIt，約 10–20 分鐘）
+docker compose up --build -d
+```
+
+以 `docker compose ps` 確認服務皆已啟動後，開啟 <http://localhost:8080>，以 `admin@armops.local` 與 `.env` 中的 `ADMIN_PASSWORD` 登入。
 
 | 位址 | 服務 |
 |---|---|
@@ -58,6 +67,17 @@ docker compose up --build # 首次建置需下載 ROS 2 / MoveIt，約 10–20 �
 | <http://localhost:3000> | Grafana（帳號 admin，密碼 `GRAFANA_PASSWORD`） |
 | <http://localhost:9090> | Prometheus |
 | <http://localhost:9001> | MinIO 管理介面 |
+
+### 停止與移除
+
+```bash
+docker compose stop        # 停止服務，保留容器與資料；以 docker compose start 恢復
+docker compose down        # 移除容器，保留資料（資料庫、上傳的手臂、場景）
+docker compose down -v     # 移除容器並刪除所有資料
+```
+
+使用已發佈映像（方式一）時，指令需加上相同的 `-f docker-compose.yml -f deploy/docker-compose.ghcr.yml`。
+`.env` 中的密碼於首次啟動時寫入資料庫；之後若要變更，需先以 `docker compose down -v` 清除資料。
 
 ## 使用流程
 
@@ -127,24 +147,6 @@ cd sim-runtime && python3 -m unittest discover -s tests -t .  # URDF、場景與
 |---|---|---|
 | Pull request、推送至 main | `.github/workflows/ci.yml` | 後端測試、前端建置、sim-runtime 測試、建置所有映像 |
 | 推送版本標籤（`v*.*.*`） | `.github/workflows/release.yml` | 執行 CI → 建置 linux/amd64 + linux/arm64 映像並推送至 GHCR → 建立 GitHub Release |
-| 每週 | `.github/dependabot.yml` | 檢查 Maven、npm、Docker 基底映像與 Actions 更新 |
-
-發佈新版本：
-
-```bash
-git checkout main && git pull
-git tag -a v0.1.0 -m "v0.1.0" && git push origin v0.1.0
-```
-
-使用已發佈的映像：
-
-```bash
-cp .env.example .env
-ARMOPS_IMAGE_PREFIX=ghcr.io/ks891027/arm-ops ARMOPS_VERSION=0.1.0 \
-  docker compose -f docker-compose.yml -f deploy/docker-compose.ghcr.yml up -d --no-build
-```
-
-版本號遵循語意化版本（`MAJOR.MINOR.PATCH`）；`0.x` 版本期間 API 仍可能變動。
 
 ## 專案結構
 
