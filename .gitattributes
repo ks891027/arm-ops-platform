@@ -1,0 +1,6 @@
+# Shell scripts, Dockerfiles and Python must keep LF line endings, also on
+# Windows checkouts (core.autocrlf=true), or the containers fail to start.
+* text=auto eol=lf
+*.png binary
+*.stl binary
+*.jar binary

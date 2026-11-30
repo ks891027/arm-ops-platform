@@ -17,7 +17,6 @@ spec:
         - name: sim-runtime
           image: arm-ops-platform-sim-runtime:latest
           imagePullPolicy: IfNotPresent
-          env: [{ name: ARMOPS_DEFAULT_MODEL, value: /app/samples/demo-6dof }]
           ports: [{ containerPort: 8090 }]
           readinessProbe:
             httpGet: { path: /healthz, port: 8090 }

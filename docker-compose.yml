@@ -1,5 +1,5 @@
 # Whole stack:            docker compose up --build        -> http://localhost:8080
-# Only the dependencies:  docker compose up -d mariadb minio mock-robot-1 mock-robot-2 sim-runtime-1 sim-runtime-2
+# Only the dependencies:  docker compose up -d mariadb minio sim-runtime-1 sim-runtime-2
 #                         (then run backend with ./mvnw spring-boot:run and frontend with npm run dev)
 services:
   mariadb:
@@ -27,22 +27,12 @@ services:
     ports: ["9000:9000", "9001:9001"]   # 9001 = MinIO web console
     volumes: [minio-data:/bitnami/minio/data]
 
-  # Two fake arms that speak the web_console HTTP API
-  mock-robot-1:
-    build: ./mock-robot
-    environment: { MOCK_NAME: mock-arm-1 }
-    ports: ["8091:8090"]
-  mock-robot-2:
-    build: ./mock-robot
-    environment: { MOCK_NAME: mock-arm-2, MOCK_FAIL_RATE: "0.3" }   # fails 30% of moves, to see FAILED runs
-    ports: ["8092:8090"]
-
-  # Simulated arms: MoveIt 2 + ros2_control mock hardware, one URDF each.
-  # The backend loads uploaded robot models into these slots.
+  # Simulators: ROS 2 Humble + MoveIt 2 + ros2_control mock hardware, one arm
+  # each. The backend uses them as a pool and loads arms (+ scene) on demand.
+  # Add sim-runtime-3... (and list it in SIM_RUNTIMES) to simulate more arms at once.
   sim-runtime-1:
     build: ./sim-runtime
     image: arm-ops-platform-sim-runtime
-    environment: { ARMOPS_DEFAULT_MODEL: /app/samples/demo-6dof }
     ports: ["8093:8090"]
   sim-runtime-2:
     image: arm-ops-platform-sim-runtime

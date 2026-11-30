@@ -5,7 +5,6 @@ resources:
   - namespace.yaml
   - mariadb.yaml
   - minio.yaml
-  - mock-robot.yaml
   - sim-runtime.yaml
   - backend.yaml
   - frontend.yaml
