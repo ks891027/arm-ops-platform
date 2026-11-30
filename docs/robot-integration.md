@@ -35,13 +35,16 @@
 
 ```java
 public interface RobotGateway {
-    RobotSnapshot fetchState(RobotEndpoint robot);          // 讀狀態
-    void startMove(RobotEndpoint robot, JointTarget target); // 規劃並開始移動，立即返回
-    void cancel(RobotEndpoint robot);                        // 停止目前動作（不 latch）
+    RobotSnapshot fetchState(RobotEndpoint robot);                   // 讀狀態
+    MoveHandle startMove(RobotEndpoint robot, MotionCommand command);  // 規劃並開始移動，立即返回
+    void cancel(RobotEndpoint robot);                                 // 停止目前動作（不 latch）
+    void setIo(RobotEndpoint robot, String pin, int state);           // 數位輸出（模擬夾爪）
+    void loadModel(RobotEndpoint robot, byte[] bundleZip);            // 只有模擬手臂：換模型
 }
 ```
 
 之後要改接 rosbridge、gRPC 或 MQTT，只要新寫一個實作，任務與遙測的程式不用動。
+模擬手臂（`sim-runtime/`）也實作同一套 HTTP 協定，細節見 [simulation.md](simulation.md)。
 
 ## 3. 協定對照（`gateway/WebConsoleRobotGateway.java`）
 
@@ -180,5 +183,5 @@ compose 裡的 `mock-robot-2` 設定成 30% 失敗率，用來展示 `FAILED` �
 | backend 只能跑一個 replica | live state 存在記憶體、executor 在本機執行緒、WebSocket 用的是 simple broker | registry 改放 Redis；run 的執行權用 DB lock 或 leader election 決定；STOMP 改接 RabbitMQ relay |
 | 後端重啟時，正在動的那一步不會被主動停止 | executor 執行緒消失 | 啟動時對 `RUNNING` run 的手臂送 cancel |
 | 每台手臂依序輪詢，一台卡住會拖慢其他台 | 迴圈內同步呼叫 | 每台手臂一個排程任務，或改用非同步 client |
-| 只支援 joint target | 第一版範圍 | 加 named target、pose target、`check` / `full` 等 `/arm_control` action |
+| 真機只支援 joint target | web_console 的 `/api/plan` 只收關節角；位姿、相對移動、LIN / FREE 目前只有 sim-runtime 支援 | web_console 加上同樣的 `type` / `motion` 欄位 |
 | 只有 access token | 骨架範圍 | 照 store 專案加 refresh token（HttpOnly cookie） |
