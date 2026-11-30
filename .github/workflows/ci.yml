@@ -70,5 +70,9 @@ jobs:
         run: |
           cp .env.example .env
           sed -i "s|^JWT_SECRET=.*|JWT_SECRET=$(openssl rand -base64 48)|" .env
+      # Every service must be either buildable or pullable: catches a service that only
+      # names a locally built image, which works on a developer machine but not after a clone
+      - name: Pull the images that are not built here
+        run: docker compose pull --ignore-buildable
       - name: Build all images
         run: docker compose build

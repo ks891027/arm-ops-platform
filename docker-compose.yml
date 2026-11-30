@@ -35,8 +35,8 @@ services:
     image: arm-ops-platform-sim-runtime
     ports: ["8093:8090"]
   sim-runtime-2:
-    image: arm-ops-platform-sim-runtime
-    depends_on: [sim-runtime-1]   # reuses the image built for sim-runtime-1
+    build: ./sim-runtime            # same image as sim-runtime-1 (shared build cache);
+    image: arm-ops-platform-sim-runtime   # without build, a fresh machine tries to pull it
     ports: ["8094:8090"]
 
   backend:
