@@ -7,6 +7,7 @@ data:
   DB_USERNAME: armops
   S3_ENDPOINT: http://minio:9000
   ADMIN_EMAIL: admin@armops.local
+  SIM_RUNTIMES: http://sim-runtime-1:8090,http://sim-runtime-2:8090
 ---
 apiVersion: apps/v1
 kind: Deployment

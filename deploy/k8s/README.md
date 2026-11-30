@@ -7,8 +7,8 @@ Prometheus / Grafana 這裡沒放（正式做法是裝 kube-prometheus-stack Hel
 
 ```bash
 # 1. 建 image，並讓叢集看得到（kind 的例子；Docker Desktop 直接用本機 image）
-docker compose build backend frontend mock-robot-1
-kind load docker-image arm-ops-platform-backend arm-ops-platform-frontend arm-ops-platform-mock-robot-1
+docker compose build backend frontend mock-robot-1 sim-runtime-1
+kind load docker-image arm-ops-platform-backend arm-ops-platform-frontend arm-ops-platform-mock-robot-1 arm-ops-platform-sim-runtime
 
 # 2. 密碼放 Secret（不要 commit 真的值）
 kubectl apply -f deploy/k8s/namespace.yaml

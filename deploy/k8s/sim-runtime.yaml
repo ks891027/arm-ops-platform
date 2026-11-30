@@ -1,0 +1,65 @@
+# Two simulation slots. Each slot is its own Deployment + Service because the
+# backend addresses a slot by URL and each holds the state of one simulated arm
+# (a StatefulSet with per-pod Services would work too).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sim-runtime-1
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: sim-runtime-1 }
+  template:
+    metadata:
+      labels: { app: sim-runtime-1 }
+    spec:
+      containers:
+        - name: sim-runtime
+          image: arm-ops-platform-sim-runtime:latest
+          imagePullPolicy: IfNotPresent
+          env: [{ name: ARMOPS_DEFAULT_MODEL, value: /app/samples/demo-6dof }]
+          ports: [{ containerPort: 8090 }]
+          readinessProbe:
+            httpGet: { path: /healthz, port: 8090 }
+          resources:
+            requests: { cpu: 500m, memory: 1Gi }
+            limits: { memory: 3Gi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: sim-runtime-1
+spec:
+  selector: { app: sim-runtime-1 }
+  ports: [{ port: 8090 }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sim-runtime-2
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: sim-runtime-2 }
+  template:
+    metadata:
+      labels: { app: sim-runtime-2 }
+    spec:
+      containers:
+        - name: sim-runtime
+          image: arm-ops-platform-sim-runtime:latest
+          imagePullPolicy: IfNotPresent
+          ports: [{ containerPort: 8090 }]
+          readinessProbe:
+            httpGet: { path: /healthz, port: 8090 }
+          resources:
+            requests: { cpu: 500m, memory: 1Gi }
+            limits: { memory: 3Gi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: sim-runtime-2
+spec:
+  selector: { app: sim-runtime-2 }
+  ports: [{ port: 8090 }]

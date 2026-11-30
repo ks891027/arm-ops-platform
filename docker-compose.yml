@@ -1,5 +1,5 @@
 # Whole stack:            docker compose up --build        -> http://localhost:8080
-# Only the dependencies:  docker compose up -d mariadb minio mock-robot-1 mock-robot-2
+# Only the dependencies:  docker compose up -d mariadb minio mock-robot-1 mock-robot-2 sim-runtime-1 sim-runtime-2
 #                         (then run backend with ./mvnw spring-boot:run and frontend with npm run dev)
 services:
   mariadb:
@@ -37,6 +37,18 @@ services:
     environment: { MOCK_NAME: mock-arm-2, MOCK_FAIL_RATE: "0.3" }   # fails 30% of moves, to see FAILED runs
     ports: ["8092:8090"]
 
+  # Simulated arms: MoveIt 2 + ros2_control mock hardware, one URDF each.
+  # The backend loads uploaded robot models into these slots.
+  sim-runtime-1:
+    build: ./sim-runtime
+    image: arm-ops-platform-sim-runtime
+    environment: { ARMOPS_DEFAULT_MODEL: /app/samples/demo-6dof }
+    ports: ["8093:8090"]
+  sim-runtime-2:
+    image: arm-ops-platform-sim-runtime
+    depends_on: [sim-runtime-1]   # reuses the image built for sim-runtime-1
+    ports: ["8094:8090"]
+
   backend:
     build: ./backend
     depends_on:
@@ -52,6 +64,7 @@ services:
       S3_ENDPOINT: http://minio:9000
       S3_ACCESS_KEY: ${S3_ACCESS_KEY:-armops}
       S3_SECRET_KEY: ${S3_SECRET_KEY}
+      SIM_RUNTIMES: http://sim-runtime-1:8090,http://sim-runtime-2:8090
     ports: ["8081:8081"]
 
   frontend:
