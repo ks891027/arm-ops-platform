@@ -52,7 +52,7 @@ docker compose up --build # 第一次要下載 ROS 2 / MoveIt，約 10–20 分�
 |---|---|---|
 | Linux（x86_64） | Docker Engine | 開發與測試環境，完整驗證 |
 | Windows 10 / 11（x86_64） | Docker Desktop（WSL 2 後端） | 同一套 linux/amd64 映像，跑在 WSL 2 的 Linux VM 裡 |
-| macOS Apple Silicon（M1–M4） | Docker Desktop | 原生建出 linux/arm64 映像（ROS 2 Humble 官方有 arm64 套件） |
+| macOS Apple Silicon（M1–M4） | Docker Desktop | 原生建出 linux/arm64 映像（ROS 2 Humble 官方有 arm64 套件）；arm64 映像已驗證可以建置，尚未在實體 Mac 上跑過 |
 | macOS Intel | Docker Desktop | 同 amd64 |
 | Linux arm64（Jetson、Raspberry Pi 5、雲端 Graviton） | Docker Engine | 同 arm64 映像；記憶體至少 4 GB |
 
