@@ -61,7 +61,32 @@ docker compose up --build # 第一次要下載 ROS 2 / MoveIt，約 10–20 分�
 - **資源**：實測整套約 1.5 GB 記憶體（backend 約 0.7 GB；每個載入手臂的模擬器約 0.15 GB，規劃時 CPU 會短暫衝高）。Docker Desktop 建議給 4 GB 以上。
 - **瀏覽器**：3D 需要 WebGL（Chrome、Edge、Firefox、Safari 都可以）。
 - 慢的機器可以在 sim-runtime 設 `ARMOPS_READY_TIMEOUT=300`，給 MoveIt 更多啟動時間。
-- 要發佈到 Docker Hub / GHCR 讓別人直接 `pull`：`docker buildx build --platform linux/amd64,linux/arm64 --push` 建多架構映像。
+- 發佈好的多架構 image 在 GHCR（見下方 CI/CD），別人可以直接 `pull`，不用自己 build。
+
+## CI/CD
+
+| 什麼時候 | Workflow | 做什麼 |
+|---|---|---|
+| 每個 PR、push 到 main | `.github/workflows/ci.yml` | 後端測試（Testcontainers：MariaDB + MinIO）、前端型別檢查與 build、sim-runtime 測試、建所有 image |
+| push 版本 tag（`v0.1.0`） | `.github/workflows/release.yml` | 先跑一次 CI → 建 linux/amd64 + linux/arm64 image 推到 GHCR → 建 GitHub Release |
+| 每週 | `.github/dependabot.yml` | Maven、npm、Docker 基底映像、Actions 有新版就開 PR |
+
+發版：
+
+```bash
+git checkout main && git pull
+git tag -a v0.1.0 -m "v0.1.0" && git push origin v0.1.0
+```
+
+用發佈好的 image 直接跑（不用自己 build）：
+
+```bash
+cp .env.example .env   # 填密碼
+ARMOPS_IMAGE_PREFIX=ghcr.io/<github 帳號>/arm-ops ARMOPS_VERSION=0.1.0 \
+  docker compose -f docker-compose.yml -f deploy/docker-compose.ghcr.yml up -d --no-build
+```
+
+版本號規則：`MAJOR.MINOR.PATCH`；`0.x` 是開發期，API 還可能變。
 
 ## 技術對照
 
@@ -82,7 +107,7 @@ docker compose up --build # 第一次要下載 ROS 2 / MoveIt，約 10–20 分�
 | 即時推播 | STOMP over WebSocket：`/topic/robots/{id}`、`/topic/runs` |
 | Prometheus / Grafana | `/actuator/prometheus`；自訂指標；Grafana dashboard 自動佈建 |
 | Docker / Kubernetes | 每個服務一個 Dockerfile；`deploy/k8s/`：Deployment、Service、ConfigMap、Secret、PVC、probe、kustomize |
-| CI/CD | `.github/workflows/ci.yml`：後端測試（Testcontainers）、前端 build、sim-runtime 測試、建 image |
+| CI/CD | GitHub Actions：`ci.yml`（測試 + 建 image）、`release.yml`（多架構 image 推 GHCR + Release）、Dependabot |
 | 測試 | JUnit 5、MockRestServiceServer、Testcontainers（MariaDB + MinIO）、Python unittest（URDF 產生器、場景） |
 
 ## 本機開發
