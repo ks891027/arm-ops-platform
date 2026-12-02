@@ -24,6 +24,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import zipfile
@@ -49,6 +50,8 @@ class Runtime:
         self.bridge = bridge
         self.work_dir = work_dir
         self.lock = threading.Lock()
+        # one load at a time: two overlapping loads could each start a MoveIt stack
+        self.load_lock = threading.Lock()
         self.process: subprocess.Popen | None = None
         self.generation = 0
         self.model = {"status": "none", "name": None, "modelId": None, "error": None, "warnings": [],
@@ -63,16 +66,29 @@ class Runtime:
             bundle = zipfile.ZipFile(io.BytesIO(raw))
         except zipfile.BadZipFile as exc:
             raise RequestError(HTTPStatus.BAD_REQUEST, "body must be a zip file") from exc
+        # Check the bundle before taking a generation number: a bad upload must not
+        # supersede a load in progress, or that load stops and the status stays "loading".
+        self.work_dir.mkdir(parents=True, exist_ok=True)
+        staging = Path(tempfile.mkdtemp(prefix="incoming-", dir=self.work_dir))
+        try:
+            extract(bundle, staging)
+            params = json.loads((staging / "armops-model.json").read_text())
+            urdf = (staging / "model.urdf").read_text()
+        except FileNotFoundError as exc:
+            shutil.rmtree(staging, ignore_errors=True)
+            raise RequestError(HTTPStatus.BAD_REQUEST, f"bundle is missing {Path(exc.filename).name}") from exc
+        except ValueError as exc:
+            shutil.rmtree(staging, ignore_errors=True)
+            raise RequestError(HTTPStatus.BAD_REQUEST, f"bundle is not readable: {exc}") from exc
+        except BaseException:
+            shutil.rmtree(staging, ignore_errors=True)
+            raise
         with self.lock:
             self.generation += 1
             generation = self.generation
             model_dir = self.work_dir / f"model-{generation}"
-        extract(bundle, model_dir)
-        try:
-            params = json.loads((model_dir / "armops-model.json").read_text())
-            urdf = (model_dir / "model.urdf").read_text()
-        except FileNotFoundError as exc:
-            raise RequestError(HTTPStatus.BAD_REQUEST, f"bundle is missing {exc.filename}") from exc
+            shutil.rmtree(model_dir, ignore_errors=True)
+            staging.rename(model_dir)
         self._start(generation, model_dir, urdf, params)
         return {"ok": True, "status": "loading", "generation": generation}
 
@@ -101,8 +117,14 @@ class Runtime:
         threading.Thread(target=self._load, args=(generation, model_dir, urdf, params), daemon=True).start()
 
     def _load(self, generation: int, model_dir: Path, urdf: str, params: dict) -> None:
+        with self.load_lock:
+            if generation == self.generation:
+                self._load_locked(generation, model_dir, urdf, params)
+
+    def _load_locked(self, generation: int, model_dir: Path, urdf: str, params: dict) -> None:
         try:
             self._stop_stack()
+            self._prune(below=generation)
             config = generate(urdf, model_dir, params, self.work_dir / f"config-{generation}")
             meta = json.loads((config.directory / "meta.json").read_text())
             if generation != self.generation:
@@ -122,16 +144,26 @@ class Runtime:
                 warnings.append(f"links touch at the {label} pose: {', '.join(contacts)} "
                                 "(arm links: add them to allowedCollisions only if that contact is harmless; "
                                 "scene objects: move the object or the mount)")
-            self.bridge.set_status("idle:")
-            self._set_model(status="ready", warnings=warnings, armJoints=meta["armJoints"],
-                            rootLink=meta["rootLink"], worldLink=meta.get("worldLink"), tcpLink=meta["tcpLink"], homePose=meta["homePose"],
-                            loadedAt=time.time())
+            with self.lock:
+                if generation != self.generation:
+                    return  # a newer upload is waiting for load_lock; it replaces this stack
+                self.bridge.set_status("idle:")
+                self.model.update(status="ready", warnings=warnings, armJoints=meta["armJoints"],
+                                  rootLink=meta["rootLink"], worldLink=meta.get("worldLink"), tcpLink=meta["tcpLink"],
+                                  homePose=meta["homePose"], loadedAt=time.time())
             print(f"[runtime] model {params.get('name')!r} ready", flush=True)
         except Exception as exc:  # noqa: BLE001 - reported to the user through /api/model
             print(f"[runtime] loading failed: {exc}", file=sys.stderr, flush=True)
             if generation == self.generation:
                 self.bridge.set_model(None, "failed:model_error")
                 self._set_model(status="error", error=str(exc))
+
+    def _prune(self, below: int) -> None:
+        """Delete the folders of older loads; newer ones may still be in use."""
+        for path in self.work_dir.glob("*-*"):
+            kind, _, number = path.name.partition("-")
+            if kind in ("model", "config") and number.isdigit() and int(number) < below:
+                shutil.rmtree(path, ignore_errors=True)
 
     def _start_stack(self, config_dir: Path) -> None:
         log = open(config_dir / "stack.log", "w")
