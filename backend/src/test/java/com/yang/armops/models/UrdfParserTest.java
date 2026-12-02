@@ -60,6 +60,17 @@ class UrdfParserTest {
     }
 
     @Test
+    void aLoopDetachedFromTheRootIsRejected() {
+        assertThatThrownBy(() -> UrdfParser.parse("""
+                <robot name="r"><link name="r"/><link name="t"/><link name="a"/><link name="b"/>
+                <joint name="rt" type="fixed"><parent link="r"/><child link="t"/></joint>
+                <joint name="ab" type="fixed"><parent link="a"/><child link="b"/></joint>
+                <joint name="ba" type="fixed"><parent link="b"/><child link="a"/></joint></robot>"""))
+                .isInstanceOf(InvalidModelException.class)
+                .hasMessageContaining("not connected to the root link r");
+    }
+
+    @Test
     void meshesCanBeRewrittenOrDropped() {
         var rewritten = UrdfParser.rewriteMeshes(ARM, f -> "meshes/base.stl");
         assertThat(rewritten).contains("filename=\"meshes/base.stl\"");

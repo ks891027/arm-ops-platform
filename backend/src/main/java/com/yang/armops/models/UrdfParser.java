@@ -17,7 +17,9 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.StringWriter;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -123,7 +125,28 @@ public final class UrdfParser {
                 throw new InvalidModelException("Joint " + joint.name() + " needs <limit lower=... upper=...>");
             }
         }
-        urdf.rootLink(); // exactly one root
+        var root = urdf.rootLink(); // exactly one root
+        // One root and one parent per link still allows a loop of joints detached from the
+        // root (a -> b -> a). armJoints and guessTip would walk such a loop forever, so every
+        // link must be reachable from the root, which together with one parent makes a tree.
+        var below = new HashMap<String, List<String>>();
+        for (var joint : urdf.joints()) {
+            below.computeIfAbsent(joint.parent(), k -> new ArrayList<>()).add(joint.child());
+        }
+        var reached = new HashSet<String>(Set.of(root));
+        var todo = new ArrayDeque<String>(List.of(root));
+        while (!todo.isEmpty()) {
+            for (var child : below.getOrDefault(todo.pop(), List.of())) {
+                if (reached.add(child)) {
+                    todo.push(child);
+                }
+            }
+        }
+        var detached = names.stream().filter(name -> !reached.contains(name)).sorted().toList();
+        if (!detached.isEmpty()) {
+            throw new InvalidModelException("Links " + detached + " are not connected to the root link " + root
+                    + " (a loop of joints?)");
+        }
         return urdf;
     }
 
