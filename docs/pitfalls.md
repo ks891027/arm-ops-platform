@@ -53,6 +53,7 @@
   - 取消與急停時另外發布 `/trajectory_execution_event: "stop"`。move_group 的 TrajectoryExecutionManager 收到後會直接停止控制器，不依賴 ExecuteTrajectory action 的 cancel 實作。
 - **教訓**：非同步請求的「取消」要處理「請求還沒被接受」的時間窗。狀態欄位改了，不代表實體動作停了。
 - **測試**：`tests/test_bridge.py`：取消已接受的 goal、goal 被接受前就取消
+- **實測**（demo-6dof，速度 0.1）：執行 1 秒後取消，修正前手臂在之後 2 秒內又轉了 0.40 rad；修正後立刻停止（0 rad）。
 
 ### 4. 取消會解除已鎖定的急停
 
@@ -64,6 +65,7 @@
   - 只有 `{"action": "clear"}` 能解除鎖定。
 - **教訓**：安全相關的鎖定狀態只能由明確的解除動作改回，不要讓其他指令用賦值「順便」覆寫。
 - **測試**：`tests/test_bridge.py`：急停後取消，仍拒絕 plan（409）；`clear` 才解除
+- **實測**：修正前，急停後再取消，狀態變成 `failed:cancelled`，plan 回 200；修正後維持 `failed:emergency_stop`，plan 回 409。
 
 ### 5. 模型載入的競態與殘留資料夾
 
