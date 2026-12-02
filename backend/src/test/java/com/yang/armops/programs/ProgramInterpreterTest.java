@@ -203,6 +203,43 @@ class ProgramInterpreterTest {
     }
 
     @Test
+    void emptyNestedLoopsStillUseUpSteps() {
+        assertThatThrownBy(() -> run("""
+                [{"id": "r1", "op": "repeat", "times": {"num": 100000}, "body": [
+                  {"id": "r2", "op": "repeat", "times": {"num": 100000}, "body": []}]}]"""))
+                .isInstanceOf(ProgramException.class)
+                .hasMessageContaining("endless loop");
+    }
+
+    @Test
+    void countLoopThatCannotAdvanceIsStopped() {
+        assertThatThrownBy(() -> run("""
+                [{"id": "f", "op": "for_range", "name": "i", "from": {"num": 1e20}, "to": {"num": 1e20},
+                  "by": {"num": 1}, "body": []}]"""))
+                .isInstanceOf(ProgramException.class)
+                .hasMessageContaining("endless loop");
+    }
+
+    @Test
+    void textThatIsNotAFiniteNumberIsRejected() {
+        for (var text : List.of("NaN", "Infinity", "-Infinity", "1e999")) {
+            assertThatThrownBy(() -> run("""
+                    [{"id": "s", "op": "set_speed", "percent": {"text": "%s"}}]""".formatted(text)))
+                    .as(text)
+                    .isInstanceOf(ProgramException.class)
+                    .hasMessageContaining("finite");
+            var host = new RecordingHost();
+            assertThatThrownBy(() -> new ProgramInterpreter(host).run(ProgramParser.parse(MAPPER.readTree("""
+                    {"body": [{"id": "w", "op": "wait", "seconds": {"text": "%s"}},
+                              {"id": "m", "op": "move_joints", "joints": [{"text": "%s"}], "motion": "PTP"}]}"""
+                    .formatted(text, text)))))
+                    .as(text)
+                    .isInstanceOf(ProgramException.class);
+            assertThat(host.moves).isEmpty();
+        }
+    }
+
+    @Test
     void hostCancellationStopsTheProgram() {
         var host = new RecordingHost();
         host.cancelAfterStatements = 2;

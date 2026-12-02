@@ -48,12 +48,20 @@ public class ProgramInterpreter {
 
     private void execute(List<Stmt> body) {
         for (var statement : body) {
-            if (++statements > MAX_STATEMENTS) {
-                throw new ProgramException(statement.id(), "Program ran more than " + MAX_STATEMENTS + " steps; is there an endless loop?");
-            }
-            host.beforeStatement(statement.id());
+            tick(statement.id());
             step(statement);
         }
+    }
+
+    /**
+     * Counts one step against the budget and gives the host a chance to cancel. Loops call it
+     * on every pass too, so a loop with an empty body still uses up steps and can be canceled.
+     */
+    private void tick(String blockId) {
+        if (++statements > MAX_STATEMENTS) {
+            throw new ProgramException(blockId, "Program ran more than " + MAX_STATEMENTS + " steps; is there an endless loop?");
+        }
+        host.beforeStatement(blockId);
     }
 
     private void step(Stmt s) {
@@ -116,6 +124,7 @@ public class ProgramInterpreter {
                     throw new ProgramException(m.id(), "Repeat count must be 0-" + (int) MAX_REPEAT + ", got " + format(times));
                 }
                 for (long i = 0; i < Math.round(times); i++) {
+                    tick(m.id());
                     execute(m.body());
                 }
             }
@@ -129,11 +138,13 @@ public class ProgramInterpreter {
                 }
                 if (from <= to) {
                     for (double v = from; v <= to + 1e-9; v += by) {
+                        tick(m.id());
                         variables.put(m.name(), v);
                         execute(m.body());
                     }
                 } else {
                     for (double v = from; v >= to - 1e-9; v -= by) {
+                        tick(m.id());
                         variables.put(m.name(), v);
                         execute(m.body());
                     }
@@ -257,17 +268,24 @@ public class ProgramInterpreter {
     }
 
     private static double number(Object value, String id) {
+        double result;
         if (value instanceof Double d) {
-            return d;
+            result = d;
+        } else if (value instanceof Boolean b) {
+            result = b ? 1 : 0;
+        } else {
+            try {
+                result = Double.parseDouble(String.valueOf(value).trim());
+            } catch (NumberFormatException ex) {
+                throw new ProgramException(id, "Expected a number, got \"" + value + "\"");
+            }
         }
-        if (value instanceof Boolean b) {
-            return b ? 1 : 0;
+        // NaN fails every range check silently (NaN < 0 and NaN > 100 are both false),
+        // and text such as "Infinity" or "1e999" parses to an infinite value.
+        if (!Double.isFinite(result)) {
+            throw new ProgramException(id, "Expected a finite number, got \"" + value + "\"");
         }
-        try {
-            return Double.parseDouble(String.valueOf(value).trim());
-        } catch (NumberFormatException ex) {
-            throw new ProgramException(id, "Expected a number, got \"" + value + "\"");
-        }
+        return result;
     }
 
     private double mm(Expr e, String id) {
