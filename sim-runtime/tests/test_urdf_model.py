@@ -51,6 +51,23 @@ class UrdfModelTest(unittest.TestCase):
         with self.assertRaises(UrdfError):
             UrdfModel.parse('<robot name="x"><link name="a"/><link name="b"/></robot>')
 
+    def test_a_link_with_two_parents_is_rejected(self):
+        extra = '<joint name="loop" type="fixed"><parent link="a"/><child link="flange"/></joint></robot>'
+        with self.assertRaisesRegex(UrdfError, "two parent joints"):
+            UrdfModel.parse(GRIPPER_ARM.replace("</robot>", extra))
+
+    def test_a_cycle_detached_from_the_root_is_rejected(self):
+        cycle = """<link name="x"/><link name="y"/>
+          <joint name="xy" type="fixed"><parent link="x"/><child link="y"/></joint>
+          <joint name="yx" type="fixed"><parent link="y"/><child link="x"/></joint></robot>"""
+        with self.assertRaisesRegex(UrdfError, "not connected"):
+            UrdfModel.parse(GRIPPER_ARM.replace("</robot>", cycle))
+
+    def test_a_joint_to_an_unknown_link_is_rejected(self):
+        extra = '<joint name="ghost" type="fixed"><parent link="a"/><child link="nowhere"/></joint></robot>'
+        with self.assertRaisesRegex(UrdfError, "unknown link"):
+            UrdfModel.parse(GRIPPER_ARM.replace("</robot>", extra))
+
     def test_not_xml_is_rejected(self):
         with self.assertRaises(UrdfError):
             UrdfModel.parse("<robot")

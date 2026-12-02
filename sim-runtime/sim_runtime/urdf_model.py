@@ -72,19 +72,46 @@ class UrdfModel:
         for j in root.findall("joint"):
             limit = j.find("limit")
             mimic = j.find("mimic")
+            parent, child = j.find("parent"), j.find("child")
+            if parent is None or child is None:
+                raise UrdfError(f"joint {j.get('name')!r} needs both <parent> and <child>")
             joints[j.get("name")] = Joint(
                 name=j.get("name"),
                 type=j.get("type"),
-                parent=j.find("parent").get("link"),
-                child=j.find("child").get("link"),
+                parent=parent.get("link"),
+                child=child.get("link"),
                 lower=_float(limit, "lower"),
                 upper=_float(limit, "upper"),
                 velocity=_float(limit, "velocity"),
                 mimic=mimic.get("joint") if mimic is not None else None,
             )
         model = cls(root.get("name") or "robot", links, joints, collision_links)
-        model.root_link()  # validates there is exactly one root
+        model._check_tree()
         return model
+
+    def _check_tree(self) -> None:
+        """Reject anything that is not a single tree. chain() and guess_tip() walk
+        parent and child links and would loop forever on a cycle."""
+        root = self.root_link()
+        parent_of: dict[str, str] = {}
+        children: dict[str, list[str]] = {}
+        for j in self.joints.values():
+            for end in (j.parent, j.child):
+                if end not in self.links:
+                    raise UrdfError(f"joint {j.name!r} refers to unknown link {end!r}")
+            if j.child in parent_of:
+                raise UrdfError(f"link {j.child!r} has two parent joints: {parent_of[j.child]!r} and {j.name!r}")
+            parent_of[j.child] = j.name
+            children.setdefault(j.parent, []).append(j.child)
+        reached, todo = {root}, [root]
+        while todo:
+            for child in children.get(todo.pop(), []):
+                if child not in reached:
+                    reached.add(child)
+                    todo.append(child)
+        detached = [link for link in self.links if link not in reached]
+        if detached:
+            raise UrdfError(f"links not connected to root {root!r} (joint cycle?): {detached}")
 
     # ------------------------------------------------------------------ queries
 
