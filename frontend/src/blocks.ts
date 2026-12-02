@@ -23,6 +23,12 @@ export function setPoseOptions(poses: { id: number; name: string; joints: number
 
 const MOTION: [string, string][] = [["PTP 點到點", "PTP"], ["LIN 直線", "LIN"], ["FREE 自動避障", "FREE"]];
 const MOTION_COLOUR = 210;
+
+// Blockly ids may contain "#" and most other punctuation, but never a space,
+// so a space safely separates a block id from its else-if branch number.
+const BRANCH_SEPARATOR = " ";
+
+export const sourceBlockId = (id: string) => id.split(BRANCH_SEPARATOR)[0];
 const ROBOT_COLOUR = 160;
 
 Blockly.common.defineBlocks(Blockly.common.createBlockDefinitionsFromJsonArray([
@@ -385,7 +391,7 @@ export function compile(workspace: Blockly.Workspace): CompileResult {
         }
         let otherwise: unknown[] = b.getInput("ELSE") ? statements(b.getInputTargetBlock("ELSE")) : [];
         for (let i = branches.length - 1; i >= 0; i--) {
-          otherwise = [{ id: i === 0 ? id : `${id}#${i}`, op: "if", cond: branches[i].cond, then: branches[i].then, else: otherwise }];
+          otherwise = [{ id: i === 0 ? id : `${id}${BRANCH_SEPARATOR}${i}`, op: "if", cond: branches[i].cond, then: branches[i].then, else: otherwise }];
         }
         return otherwise;
       }

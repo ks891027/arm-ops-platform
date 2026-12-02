@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import * as Blockly from "blockly/core";
 import { api, ApiError, can, simulating, time, tokenStore, type Comparison, type ComparisonEntry, type Mission, type Pose,
   type Robot, type RobotModel, type Run, type RunLog, type Scene, type User } from "../api";
-import { compile, setPoseOptions, starterWorkspace, toolbox } from "../blocks";
+import { compile, setPoseOptions, sourceBlockId, starterWorkspace, toolbox } from "../blocks";
 import { useRunLogs } from "../live";
 import RobotViewer from "../components/RobotViewer";
 import RunPanel from "../components/RunPanel";
@@ -117,7 +117,7 @@ export default function ProgramEditor({ user, robots, missionId, runUpdate, onCl
       for (const e of comparison.entries) {
         if (e.failedBlock) byBlock.set(e.failedBlock, [...(byBlock.get(e.failedBlock) ?? []), `${e.modelName}：${e.message ?? "失敗"}`]);
       }
-      byBlock.forEach((lines, block) => ws.getBlockById(block.split("#")[0])?.setWarningText(lines.join("\n")));
+      byBlock.forEach((lines, block) => ws.getBlockById(sourceBlockId(block))?.setWarningText(lines.join("\n")));
     }
   }
 
@@ -127,7 +127,7 @@ export default function ProgramEditor({ user, robots, missionId, runUpdate, onCl
     setRun(runUpdate);
     const ws = workspace.current;
     if (!ws) return;
-    const block = runUpdate.currentBlock?.split("#")[0] ?? null;
+    const block = runUpdate.currentBlock ? sourceBlockId(runUpdate.currentBlock) : null;
     if (runUpdate.status === "RUNNING") {
       ws.highlightBlock(block);
     } else {
@@ -182,8 +182,8 @@ export default function ProgramEditor({ user, robots, missionId, runUpdate, onCl
     } catch (e) {
       const err = e as ApiError;
       if (err.blockId) {
-        ws.getBlockById(err.blockId.split("#")[0])?.setWarningText(err.message);
-        ws.getBlockById(err.blockId.split("#")[0])?.select();
+        ws.getBlockById(sourceBlockId(err.blockId))?.setWarningText(err.message);
+        ws.getBlockById(sourceBlockId(err.blockId))?.select();
       }
       setError(err.message);
       return null;
