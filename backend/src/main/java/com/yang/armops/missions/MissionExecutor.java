@@ -270,6 +270,10 @@ public class MissionExecutor {
                     throw new MotionFailedException("Lost connection to " + robot.name(), true);
                 }
                 continue;
+            } catch (RobotCommandRejectedException ex) {
+                // The arm was already moving when the status read was refused, so unlike a
+                // rejected plan this is not "the arm is idle": treat it as uncertain and stop it.
+                throw new MotionFailedException(ex.getMessage(), true);
             }
 
             if (handle.motionId() != null) {

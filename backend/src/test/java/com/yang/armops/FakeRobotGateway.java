@@ -33,6 +33,7 @@ public class FakeRobotGateway implements RobotGateway {
         volatile int motionId;
         volatile MotionInfo motion;
         public volatile boolean online = true;
+        public volatile boolean rejectStateReads;
         public volatile boolean failNextMove;
         public volatile boolean reportMotionIds;
         public volatile long moveMillis = 200;
@@ -52,6 +53,9 @@ public class FakeRobotGateway implements RobotGateway {
         var arm = arm(robot.baseUrl());
         if (!arm.online) {
             throw new RobotUnreachableException(robot.name() + " is unreachable", null);
+        }
+        if (arm.rejectStateReads) {
+            throw new RobotCommandRejectedException(robot.name() + ": state request refused");
         }
         return new RobotSnapshot(arm.joints, ArmStatus.parse(arm.status), 0.01,
                 new TcpPose(arm.tcp, List.of(Math.PI, 0.0, 0.0)), arm.reportMotionIds ? arm.motion : null, arm.io);

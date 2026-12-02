@@ -138,6 +138,23 @@ class ArmOpsIntegrationTest {
     }
 
     @Test
+    void aRefusedStatusReadMidMoveFailsTheRunAndSendsCancel() throws Exception {
+        var robot = createOnlineRobot();
+        var arm = fake.arm(baseUrl(robot));
+        arm.moveMillis = 3_000;
+        var runId = read(startRun(createMission(1.2), robot)).get("id").asLong();
+
+        waitUntil(() -> arm.status.startsWith("executing"));
+        arm.rejectStateReads = true;
+
+        var finished = waitForFinalStatus(runId);
+        arm.rejectStateReads = false;
+        assertThat(finished.get("status").asText()).isEqualTo("FAILED");
+        assertThat(finished.get("message").asText()).contains("refused");
+        assertThat(arm.status).isEqualTo("failed:cancelled");
+    }
+
+    @Test
     void offlineRobotCannotStartARun() throws Exception {
         var robot = createOnlineRobot();
         fake.arm(baseUrl(robot)).online = false;
