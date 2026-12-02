@@ -95,7 +95,7 @@ public class SceneService {
         repository.delete(scene);
         repository.flush();
         auditService.record("SCENE_DELETED", "scene", id, scene.getName());
-        objectStore.removePrefix(scene.getStorageKey());
+        objectStore.removePrefixAfterCommit(scene.getStorageKey());
     }
 
     /** Adds (or replaces) a mesh file; the upload streams to object storage outside any transaction. */
@@ -108,18 +108,31 @@ public class SceneService {
         if (file.getSize() > MAX_MESH_BYTES) {
             throw new IllegalArgumentException("Mesh files can be at most " + MAX_MESH_BYTES / 1024 / 1024 + " MB");
         }
+        var key = scene.getStorageKey() + "files/" + name;
+        boolean replacing = files(scene).stream().anyMatch(f -> f.name().equals(name));
         try (InputStream in = file.getInputStream()) {
-            objectStore.put(scene.getStorageKey() + "files/" + name, in, file.getSize(), contentType(name));
+            objectStore.put(key, in, file.getSize(), contentType(name));
         } catch (IOException ex) {
             throw new IllegalArgumentException("Could not read the upload: " + ex.getMessage());
         }
+        try {
+            return recordFile(id, name, file.getSize());
+        } catch (RuntimeException ex) {
+            if (!replacing) {
+                objectStore.remove(key);   // nothing refers to the new object, so do not leave it behind
+            }
+            throw ex;
+        }
+    }
+
+    private SceneDto recordFile(Long id, String name, long size) {
         return transaction.execute(s -> {
             var current = find(id);
             var files = new ArrayList<>(files(current).stream().filter(f -> !f.name().equals(name)).toList());
-            files.add(new SceneDto.SceneFile(name, file.getSize()));
+            files.add(new SceneDto.SceneFile(name, size));
             current.setFiles(json(files));
             current.setUpdatedAt(Instant.now());
-            auditService.record("SCENE_FILE_UPLOADED", "scene", id, name + " (" + file.getSize() + " bytes)");
+            auditService.record("SCENE_FILE_UPLOADED", "scene", id, name + " (" + size + " bytes)");
             return toDto(current);
         });
     }
@@ -136,7 +149,7 @@ public class SceneService {
         }
         scene.setFiles(json(files.stream().filter(f -> !f.name().equals(name)).toList()));
         scene.setUpdatedAt(Instant.now());
-        objectStore.remove(scene.getStorageKey() + "files/" + name);
+        objectStore.removeAfterCommit(scene.getStorageKey() + "files/" + name);
         auditService.record("SCENE_FILE_DELETED", "scene", id, name);
         return toDto(scene);
     }

@@ -11,6 +11,8 @@ import io.minio.errors.ErrorResponseException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
@@ -76,6 +78,32 @@ public class ObjectStore {
         } catch (Exception ex) {
             log.warn("Could not remove objects under {}: {}", prefix, ex.getMessage());
         }
+    }
+
+    /**
+     * Removes the objects once the surrounding transaction has committed. Removing them
+     * inside the transaction loses the files for good if it then rolls back: the database
+     * row comes back but its files do not. Outside a transaction, removes them at once.
+     */
+    public void removePrefixAfterCommit(String prefix) {
+        afterCommit(() -> removePrefix(prefix));
+    }
+
+    public void removeAfterCommit(String key) {
+        afterCommit(() -> remove(key));
+    }
+
+    private static void afterCommit(Runnable action) {
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            action.run();
+            return;
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                action.run();
+            }
+        });
     }
 
     private synchronized void ensureBucket() throws Exception {

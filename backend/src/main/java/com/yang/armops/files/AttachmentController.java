@@ -1,9 +1,7 @@
 package com.yang.armops.files;
 
-import com.yang.armops.common.ErrorDto;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.core.io.InputStreamResource;
 import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
@@ -17,7 +15,6 @@ import org.springframework.web.multipart.MultipartFile;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 
-@Slf4j
 @RestController
 @RequestMapping("/api")
 @RequiredArgsConstructor
@@ -50,11 +47,5 @@ public class AttachmentController {
                 .contentType(MediaType.parseMediaType(attachment.getContentType()))
                 .contentLength(attachment.getSizeBytes())
                 .body(new InputStreamResource(download.content()));
-    }
-
-    @ExceptionHandler(StorageException.class)
-    public ResponseEntity<ErrorDto> handleStorage(StorageException ex) {
-        log.error("Object storage error", ex);
-        return ResponseEntity.status(HttpStatus.BAD_GATEWAY).body(new ErrorDto(ex.getMessage()));
     }
 }

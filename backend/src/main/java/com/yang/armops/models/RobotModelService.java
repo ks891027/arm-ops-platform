@@ -245,7 +245,7 @@ public class RobotModelService {
         });
         repository.delete(model);
         auditService.record("MODEL_DELETED", "robot_model", id, model.getName());
-        objectStore.removePrefix(model.getStorageKey());
+        objectStore.removePrefixAfterCommit(model.getStorageKey());
     }
 
     /** A file of the package, for the browser's 3D viewer. */

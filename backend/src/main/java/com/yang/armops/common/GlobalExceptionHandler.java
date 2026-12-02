@@ -1,5 +1,6 @@
 package com.yang.armops.common;
 
+import com.yang.armops.files.StorageException;
 import com.yang.armops.gateway.RobotCommandRejectedException;
 import com.yang.armops.gateway.RobotUnreachableException;
 import lombok.extern.slf4j.Slf4j;
@@ -71,6 +72,13 @@ public class GlobalExceptionHandler {
     @ExceptionHandler({ConflictException.class, RobotCommandRejectedException.class})
     public ResponseEntity<ErrorDto> handleConflict(RuntimeException ex) {
         return ResponseEntity.status(HttpStatus.CONFLICT).body(new ErrorDto(ex.getMessage()));
+    }
+
+    /** Object storage (S3 / MinIO) failed: like an unreachable robot, a bad gateway, not a bug. */
+    @ExceptionHandler(StorageException.class)
+    public ResponseEntity<ErrorDto> handleStorage(StorageException ex) {
+        log.error("Object storage error", ex);
+        return ResponseEntity.status(HttpStatus.BAD_GATEWAY).body(new ErrorDto(ex.getMessage()));
     }
 
     @ExceptionHandler(ObjectOptimisticLockingFailureException.class)
