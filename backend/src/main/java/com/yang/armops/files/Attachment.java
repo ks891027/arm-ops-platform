@@ -4,6 +4,7 @@ import jakarta.persistence.*;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
+import org.hibernate.annotations.Generated;
 
 import java.time.Instant;
 
@@ -30,6 +31,7 @@ public class Attachment {
 
     private Long uploadedBy;
 
+    @Generated
     @Column(name = "created_at", insertable = false, updatable = false)
     private Instant createdAt;
 }

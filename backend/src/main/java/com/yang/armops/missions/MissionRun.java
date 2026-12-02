@@ -6,6 +6,7 @@ import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
+import org.hibernate.annotations.Generated;
 
 import java.time.Instant;
 
@@ -51,6 +52,7 @@ public class MissionRun {
     @Setter
     private Long comparisonId;
 
+    @Generated
     @Column(name = "created_at", insertable = false, updatable = false)
     private Instant createdAt;
 

@@ -69,12 +69,13 @@ public class PoseService {
         auditService.record("POSE_DELETED", "pose", id, pose.getName());
     }
 
-    private PoseDto save(String name, List<Double> joints, TcpPose tcp, Long modelId, String how) {
+    private PoseDto save(String rawName, List<Double> joints, TcpPose tcp, Long modelId, String how) {
+        var name = rawName.trim();   // check and store the same name, or " Home" slips past the check
         if (poseRepository.existsByName(name)) {
             throw new ConflictException("A pose named " + name + " already exists");
         }
         var pose = new Pose();
-        pose.setName(name.trim());
+        pose.setName(name);
         pose.setJoints(joints);
         pose.setTcp(tcp);
         pose.setModelId(modelId);

@@ -10,6 +10,7 @@ import jakarta.persistence.Table;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
+import org.hibernate.annotations.Generated;
 
 import java.time.Instant;
 
@@ -40,6 +41,7 @@ public class Scene {
 
     private Long createdBy;
 
+    @Generated
     @Column(name = "created_at", insertable = false, updatable = false)
     private Instant createdAt;
 

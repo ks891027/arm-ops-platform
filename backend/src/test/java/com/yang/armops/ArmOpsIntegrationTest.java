@@ -191,6 +191,19 @@ class ArmOpsIntegrationTest {
                 .andExpect(jsonPath("$.joints").exists());
     }
 
+    @Test
+    void aNewPoseComesBackWithItsCreationTimeAndATrimmedNameIsADuplicate() throws Exception {
+        var name = "p-" + UUID.randomUUID().toString().substring(0, 8);
+        mvc.perform(auth(post("/api/poses"), admin).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"%s\",\"joints\":[0,0,0,0,0,0]}".formatted(name)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.createdAt").isNotEmpty());
+        mvc.perform(auth(post("/api/poses"), admin).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\" %s \",\"joints\":[0,0,0,0,0,0]}".formatted(name)))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error").value(org.hamcrest.Matchers.containsString("already exists")));
+    }
+
     // ---------------------------------------------------------------- helpers
 
     private long createOnlineRobot() throws Exception {
