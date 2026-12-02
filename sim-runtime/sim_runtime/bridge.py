@@ -36,6 +36,7 @@ from rclpy.action import ActionClient
 from rclpy.executors import SingleThreadedExecutor
 from rclpy.node import Node
 from sensor_msgs.msg import JointState
+from std_msgs.msg import String
 from tf2_ros import Buffer, TransformListener
 
 from .errors import RequestError  # noqa: F401 - re-exported for runtime.py
@@ -73,6 +74,9 @@ class SimBridge(Node):
         # drop the goal response, and the motion then never reports finished.
         self.action_node = rclpy.create_node("armops_sim_bridge_actions")
         self.execute_client = ActionClient(self.action_node, ExecuteTrajectory, "/execute_trajectory")
+        # "stop" on this topic makes move_group's TrajectoryExecutionManager halt the
+        # controllers right away; cancelling the ExecuteTrajectory goal alone may not.
+        self.execution_event = self.action_node.create_publisher(String, "/trajectory_execution_event", 10)
         self.action_executor = SingleThreadedExecutor()
         self.action_executor.add_node(self.action_node)
         threading.Thread(target=self.action_executor.spin, daemon=True, name="action-client").start()
@@ -296,9 +300,19 @@ class SimBridge(Node):
             self._finish(motion_id, "failed", "goal_rejected")
             return
         with self.lock:
-            if self.motion["id"] == motion_id:
+            live = self.motion["id"] == motion_id and self.motion["status"] == "executing"
+            if live:
                 self.goal_handle = handle
+        if not live:
+            # cancel or stop arrived before the goal was accepted: there was no handle to
+            # cancel then, so cancel it now instead of letting the trajectory run
+            handle.cancel_goal_async()
+            self._stop_execution()
+            return
         handle.get_result_async().add_done_callback(lambda f: self._on_result(f, motion_id, motion))
+
+    def _stop_execution(self) -> None:
+        self.execution_event.publish(String(data="stop"))
 
     def _on_result(self, future, motion_id: int, motion: str) -> None:
         wrapped = future.result()
@@ -323,21 +337,25 @@ class SimBridge(Node):
         with self.lock:
             handle = self.goal_handle
             if state in ("cancel", "stop"):
-                reason = "cancelled" if state == "cancel" else "emergency_stop"
+                if state == "stop":
+                    self.latched_stop = True
+                # a cancel must not release an emergency stop; only "clear" does
+                reason = "emergency_stop" if self.latched_stop else "cancelled"
                 if self.motion["status"] == "executing":
                     self.motion = {**self.motion, "status": "failed", "detail": reason}
                 self.status = f"failed:{reason}"
                 self.preview = None
                 self.goal_handle = None
-                self.latched_stop = state == "stop"
             elif body.get("action") == "clear":
                 self.latched_stop = False
                 self.status = "idle:"
                 handle = None
             else:
                 raise RequestError(HTTPStatus.BAD_REQUEST, "supported: state cancel|stop, action clear")
-        if handle is not None:
-            self.action_executor.create_task(handle.cancel_goal_async)
+        if state in ("cancel", "stop"):
+            if handle is not None:
+                self.action_executor.create_task(handle.cancel_goal_async)
+            self.action_executor.create_task(self._stop_execution)
         return {"ok": True}
 
     def set_io(self, body: dict) -> dict:
