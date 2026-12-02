@@ -13,6 +13,8 @@ import org.springframework.web.client.RestClient;
 
 import java.io.IOException;
 import java.net.http.HttpClient;
+import java.net.http.HttpConnectTimeoutException;
+import java.net.http.HttpTimeoutException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -40,7 +42,10 @@ import java.util.function.Supplier;
 @Component
 public class SimRuntimeGateway implements RobotGateway {
     private final RestClient restClient;
-    /** Same, with a long read timeout: building a sample package runs xacro and zips meshes. */
+    /**
+     * Same, with a long read timeout, for calls the runtime takes its time over: planning
+     * (IK plus up to 15 s in MoveIt) and building a sample package (xacro, zipping meshes).
+     */
     private final RestClient slowClient;
     private final ObjectMapper objectMapper;
 
@@ -48,7 +53,7 @@ public class SimRuntimeGateway implements RobotGateway {
     public SimRuntimeGateway(RestClient.Builder builder, ObjectMapper objectMapper) {
         var httpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(1)).build();
         var requestFactory = new JdkClientHttpRequestFactory(httpClient);
-        requestFactory.setReadTimeout(Duration.ofSeconds(5)); // planning can take a moment
+        requestFactory.setReadTimeout(Duration.ofSeconds(5)); // state, IO, execute and cancel answer at once
         // Buffer bodies so requests carry Content-Length. The JDK client otherwise streams
         // them chunked, and the runtime (Python BaseHTTPRequestHandler) only reads
         // Content-Length bytes: it would see an empty body.
@@ -98,7 +103,7 @@ public class SimRuntimeGateway implements RobotGateway {
 
     @Override
     public MoveHandle startMove(RobotEndpoint robot, MotionCommand command) {
-        var plan = retryOnce(robot, () -> post(robot, "/api/plan", planBody(command)));
+        var plan = retryOnce(robot, () -> post(robot, slowClient, "/api/plan", planBody(command)));
         var previewId = plan.path("preview_id").asText(null);
         if (previewId == null) {
             throw new RobotCommandRejectedException(robot.name() + ": plan response has no preview_id");
@@ -172,17 +177,27 @@ public class SimRuntimeGateway implements RobotGateway {
      * One retry for requests that are safe to repeat (reading state, planning,
      * setting a pin, cancelling): a pooled keep-alive connection the robot
      * already closed fails once, a fresh one then works. Never used for
-     * /api/execute, where a repeat could start the motion twice.
+     * /api/execute, where a repeat could start the motion twice. A read timeout is
+     * not retried either: the robot got the request and may still be working on it.
      */
     private static <T> T retryOnce(RobotEndpoint robot, Supplier<T> request) {
         try {
             return request.get();
         } catch (RobotUnreachableException ex) {
-            if (!(ex.getCause() instanceof ResourceAccessException)) {
-                throw ex;   // the robot answered with 5xx: repeating will not help
+            if (!(ex.getCause() instanceof ResourceAccessException) || isReadTimeout(ex)) {
+                throw ex;   // the robot answered with 5xx, or is still busy: repeating will not help
             }
             return request.get();
         }
+    }
+
+    private static boolean isReadTimeout(Throwable ex) {
+        for (var cause = ex; cause != null; cause = cause.getCause()) {
+            if (cause instanceof HttpTimeoutException && !(cause instanceof HttpConnectTimeoutException)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static <T> T retryConnect(RobotEndpoint robot, int attempts, Supplier<T> request) {
@@ -227,7 +242,11 @@ public class SimRuntimeGateway implements RobotGateway {
     }
 
     private JsonNode post(RobotEndpoint robot, String path, Object payload) {
-        return call(robot, () -> restClient.post()
+        return post(robot, restClient, path, payload);
+    }
+
+    private JsonNode post(RobotEndpoint robot, RestClient client, String path, Object payload) {
+        return call(robot, () -> client.post()
                 .uri(robot.baseUrl() + path)
                 .contentType(MediaType.APPLICATION_JSON)
                 .body(payload)

@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * Uses the production HTTP stack against a real socket. The runtime (Python) reads
@@ -23,6 +24,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class SimRuntimeWireFormatTest {
     private HttpServer server;
     private final List<String> received = new CopyOnWriteArrayList<>();
+    private volatile String slowPath = "";
 
     @BeforeEach
     void start() throws IOException {
@@ -32,6 +34,13 @@ class SimRuntimeWireFormatTest {
             var chunked = exchange.getRequestHeaders().getFirst("Transfer-Encoding");
             var body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
             received.add(exchange.getRequestURI().getPath() + " length=" + length + " chunked=" + chunked + " " + body);
+            if (exchange.getRequestURI().getPath().equals(slowPath)) {
+                try {
+                    Thread.sleep(6_000);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
             var reply = exchange.getRequestURI().getPath().equals("/api/plan")
                     ? "{\"ok\":true,\"preview_id\":\"p1\"}" : "{\"ok\":true}";
             var bytes = reply.getBytes(StandardCharsets.UTF_8);
@@ -93,6 +102,31 @@ class SimRuntimeWireFormatTest {
             assertThat(requests.get()).isEqualTo(2);
             serverThread.join(2000);
         }
+    }
+
+    /** MoveIt may plan for up to 15 s; the plan must not time out at 5 s and be sent again. */
+    @Test
+    void aSlowPlanIsWaitedForAndSentOnlyOnce() {
+        slowPath = "/api/plan";
+        var gateway = new SimRuntimeGateway(RestClient.builder(), new ObjectMapper());
+        var arm = new RobotEndpoint(1L, "arm", "http://127.0.0.1:" + server.getAddress().getPort());
+
+        gateway.startMove(arm, new JointTarget(List.of(0.0, 0.0, 0.0, 0.0, 0.0, 0.0), Speed.LOW));
+
+        assertThat(received).hasSize(2);
+        assertThat(received.get(0)).startsWith("/api/plan");
+        assertThat(received.get(1)).startsWith("/api/execute");
+    }
+
+    /** The robot got the request and may still act on it, so a read timeout is not retried. */
+    @Test
+    void aReadTimeoutIsNotRetried() {
+        slowPath = "/api/io";
+        var gateway = new SimRuntimeGateway(RestClient.builder(), new ObjectMapper());
+        var arm = new RobotEndpoint(1L, "arm", "http://127.0.0.1:" + server.getAddress().getPort());
+
+        assertThatThrownBy(() -> gateway.setIo(arm, "tool", 1)).isInstanceOf(RobotUnreachableException.class);
+        assertThat(received).hasSize(1);
     }
 
     @Test
