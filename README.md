@@ -34,6 +34,7 @@ React（Blockly、three.js）──REST / WebSocket──▶ Spring Boot ──H
 詳細說明：
 - [docs/simulation.md](docs/simulation.md)：URDF 轉換流程、模擬參數、場景、姿態、積木、驗證結果
 - [docs/architecture.md](docs/architecture.md)：後端架構、模擬器排程、任務執行、多手臂比較、安全性
+- [docs/pitfalls.md](docs/pitfalls.md)：已修正缺陷的原因與修正方式、已知的設計取捨
 - [deploy/k8s/README.md](deploy/k8s/README.md)：Kubernetes 部署
 
 ## 快速開始
