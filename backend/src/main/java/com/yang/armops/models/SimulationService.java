@@ -30,6 +30,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Runs robot models on the simulation runtimes (sim-runtime containers).
@@ -122,8 +123,12 @@ public class SimulationService {
         return robotDto(robot);
     }
 
-    /** Pushes the model again, e.g. after its parameters or its scene changed. */
-    public RobotDto reload(Long robotId) {
+    /**
+     * Pushes the model again, e.g. after its parameters or its scene changed. Synchronized
+     * like start and stop: otherwise the runtime read here could be taken over by another
+     * robot before the push, and this robot's model would land on that robot's runtime.
+     */
+    public synchronized RobotDto reload(Long robotId) {
         var robot = transaction.execute(s -> {
             var r = findRobot(robotId);
             if (!r.isEnabled() || r.getBaseUrl() == null) {
@@ -146,11 +151,17 @@ public class SimulationService {
      */
     public void recoverIfUnloaded(Long robotId) {
         var now = Instant.now();
-        var previous = lastRepush.get(robotId);
-        if (previous != null && previous.plus(REPUSH_INTERVAL).isAfter(now)) {
-            return;
+        var due = new AtomicBoolean();
+        lastRepush.compute(robotId, (id, previous) -> {
+            if (previous != null && previous.plus(REPUSH_INTERVAL).isAfter(now)) {
+                return previous;
+            }
+            due.set(true);
+            return now;
+        });
+        if (!due.get()) {
+            return;   // checked and updated in one step, so two pollers cannot both schedule a push
         }
-        lastRepush.put(robotId, now);
         CompletableFuture.runAsync(() -> {
             try {
                 log.info("Simulation runtime of robot {} has no model; pushing it again", robotId);
