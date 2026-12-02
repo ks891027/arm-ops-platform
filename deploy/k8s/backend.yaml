@@ -16,6 +16,11 @@ metadata:
 spec:
   # Keep 1: robot live state and the mission executor are in-process (see README "限制").
   replicas: 1
+  # Recreate, not the default RollingUpdate: during a rolling update the new pod starts
+  # while the old one still drives runs, marks those runs FAILED (failInterruptedRuns)
+  # and two mission executors briefly share the arms.
+  strategy:
+    type: Recreate
   selector:
     matchLabels: { app: backend }
   template:
